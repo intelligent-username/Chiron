@@ -9,11 +9,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.PopupProperties
 import com.chiron.core.common.*
 import java.time.LocalDate
 import java.util.UUID
@@ -124,7 +123,7 @@ internal fun PersistentFoodEditor(
                         onIncrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), 1).toLong().toString())) })
                 } else {
                     Text("Food ${index + 1}", style = MaterialTheme.typography.titleSmall)
-                    FoodFields(row, !saving, true, history.entries, onImmediateMessage, ::update)
+                    FoodFields(row, !saving, true, history.entries, ::update)
                 }
                 if (session.rows.size > 1 || session.originalIds != null) TextButton(
                     enabled = !saving, onClick = {
@@ -228,35 +227,43 @@ private fun ConflictReview(session: FoodEditorSession, history: CalorieHistory, 
 
 @Composable
 private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolean,
-    history: List<CalorieEntry>, onImmediateMessage: () -> Unit, onChange: (FoodDraft) -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    var nameFocused by remember { mutableStateOf(false) }
-    var suggestionMessage by remember { mutableStateOf(false) }
+    history: List<CalorieEntry>, onChange: (FoodDraft) -> Unit) {
+    var showSuggestions by remember { mutableStateOf(false) }
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
-    Box {
-        OutlinedTextField(row.name, { onChange(row.copy(name = it)); menu = true }, enabled = enabled,
-            label = { Text("Name (optional)") }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().onFocusChanged {
-                nameFocused = it.isFocused
-                if (!it.isFocused) menu = false
-            })
-        DropdownMenu(expanded = menu && enabled && nameFocused && suggestions.isNotEmpty(),
-            onDismissRequest = { menu = false },
-            properties = PopupProperties(focusable = false)) {
-            suggestions.forEach { food ->
-                DropdownMenuItem(text = { Text("${food.name} · ${food.caloriesPerServing} kcal · ${food.proteinPerServing} g\n${food.description}") },
-                    onClick = {
-                        menu = false
-                        if (row.calories.isNotEmpty() || row.protein.isNotEmpty()) {
-                            suggestionMessage = true; onImmediateMessage()
-                        } else onChange(row.copy(name = food.name, description = food.description,
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(row.name, {
+            onChange(row.copy(name = it, foodId = if (includeServings) null else row.foodId))
+            showSuggestions = true
+        }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            modifier = Modifier.fillMaxWidth())
+        if (showSuggestions && enabled && suggestions.isNotEmpty()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
+                Column {
+                    suggestions.take(3).forEach { food ->
+                        TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                            showSuggestions = false
+                            onChange(row.copy(name = food.name, description = food.description,
                             calories = food.caloriesPerServing.toString(), protein = food.proteinPerServing.toString(),
                             foodId = food.foodId))
-                    })
+                        }) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(food.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${food.caloriesPerServing} kcal · ${food.proteinPerServing} g protein",
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    TextButton(onClick = { showSuggestions = false }) {
+                        Text("Hide suggestions")
+                    }
+                }
             }
         }
     }
-    if (suggestionMessage) Text("Clear calories and protein before choosing a food.")
     OutlinedTextField(row.description, { onChange(row.copy(description = it)) }, enabled = enabled,
         label = { Text("Description (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
@@ -288,7 +295,7 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                 when (stage) {
                     "warning", "confirm" -> Text("This changes calories or protein per serving in all ${history.entries.count { it.foodId == row.foodId }} linked historical logs and can change their totals. Dates and servings stay unchanged.")
                     "choose" -> Text("Create a separate food or overwrite the existing food across history.")
-                    else -> FoodFields(row, true, false, emptyList(), {}, onChange)
+                    else -> FoodFields(row, true, false, emptyList(), onChange)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

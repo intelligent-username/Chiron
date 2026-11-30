@@ -166,7 +166,17 @@ fun applyCalorieEditorSave(history: CalorieHistory, request: CalorieEditorSave):
             else -> resolveNew(proposed, overwritten + rows)
         }
         requireWhole(resolved)
-        rows.add(resolved)
+        val existingIndex = if (request.originalIds == null && resolved.foodId != null) {
+            rows.indexOfFirst { it.date == resolved.date && it.foodId == resolved.foodId }
+        } else -1
+        if (existingIndex >= 0) {
+            val existing = rows[existingIndex]
+            val combined = existing.copy(servings = existing.servings + resolved.servings)
+            requireWhole(combined)
+            rows[existingIndex] = combined
+        } else {
+            rows.add(resolved)
+        }
     }
     return history.copy(entries = rows).also(::validateHistory)
 }
