@@ -1,6 +1,9 @@
 package com.chiron.calories
 
 import com.chiron.core.common.CalorieTextImporter
+import com.chiron.core.common.CalorieEntry
+import com.chiron.core.common.CalorieHistory
+import com.chiron.core.common.CalorieRecoverySnapshot
 import com.chiron.core.common.NutritionNotebookParser
 import com.chiron.core.common.UnitConversion
 import com.chiron.core.database.bodyweight.BodyweightFileParser
@@ -18,6 +21,14 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 
 class NutritionImportTest {
+    @Test
+    fun jsonPreviewRetainsFoodAndRecoveryMetadata() {
+        val entry = CalorieEntry("a", LocalDate.of(2026, 1, 1), "Oats", 40.0, 2.0, 1.0, foodId = "food")
+        val snapshot = CalorieRecoverySnapshot("snapshot", "test", "{}")
+        val preview = CalorieTextImporter.parse(CalorieHistory(listOf(entry), recoverySnapshots = listOf(snapshot)).toJson())
+        assertEquals("food", preview.entries.single().foodId)
+        assertEquals(listOf(snapshot), preview.recoverySnapshots)
+    }
     private val example = checkNotNull(javaClass.getResource("/nutrition-counter-2026.txt")).readText()
     private val anchor = LocalDate.of(2026, 2, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
 

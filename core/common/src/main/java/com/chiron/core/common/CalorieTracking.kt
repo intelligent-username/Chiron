@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 import java.util.Locale
+import java.util.UUID
+import kotlin.math.ceil
 
 data class CalorieEntry(
     val id: String,
@@ -12,10 +14,12 @@ data class CalorieEntry(
     val caloriesPerServing: Double,
     val proteinPerServing: Double,
     val servings: Double,
-    val description: String = ""
+    val description: String = "",
+    val foodId: String? = null
 ) {
     init {
         require(id.isNotBlank())
+        require(foodId == null || foodId.isNotBlank())
         require(caloriesPerServing.isFinite() && caloriesPerServing >= 0)
         require(proteinPerServing.isFinite() && proteinPerServing >= 0)
         require(servings.isFinite() && servings > 0)
@@ -25,22 +29,81 @@ data class CalorieEntry(
     val protein: Double get() = proteinPerServing * servings
 }
 
+fun foodNameKey(name: String): String =
+    name.filterNot { it.isWhitespace() || Character.isSpaceChar(it) }.lowercase(Locale.ROOT)
+
+fun sameFoodNutrition(first: CalorieEntry, second: CalorieEntry): Boolean =
+    first.caloriesPerServing == second.caloriesPerServing &&
+        first.proteinPerServing == second.proteinPerServing
+
+fun sameFoodDetails(first: CalorieEntry, second: CalorieEntry): Boolean =
+    first.description == second.description && sameFoodNutrition(first, second)
+
+data class FoodNutritionConflict(
+    val nameKey: String,
+    val variants: List<List<CalorieEntry>>
+)
+
+fun foodNutritionConflicts(entries: List<CalorieEntry>): List<FoodNutritionConflict> =
+    entries.filter { foodNameKey(it.name).isNotEmpty() && !isImportedDailyTotal(it) }
+        .groupBy { foodNameKey(it.name) }
+        .mapNotNull { (nameKey, group) ->
+            val variants = group.groupBy {
+                Pair(
+                    if (it.caloriesPerServing == 0.0) 0.0 else it.caloriesPerServing,
+                    if (it.proteinPerServing == 0.0) 0.0 else it.proteinPerServing
+                )
+            }.values.map { variant ->
+                variant.sortedWith(compareBy<CalorieEntry> { it.date }.thenBy { it.id })
+            }.sortedWith(compareBy<List<CalorieEntry>> { it.first().caloriesPerServing }
+                .thenBy { it.first().proteinPerServing })
+            if (variants.size > 1) FoodNutritionConflict(nameKey, variants) else null
+        }.sortedBy { it.nameKey }
+
+fun conflictingFoodNames(entries: List<CalorieEntry>): Set<String> =
+    foodNutritionConflicts(entries).mapTo(linkedSetOf()) { it.nameKey }
+
+private fun isImportedDailyTotal(entry: CalorieEntry): Boolean =
+    foodNameKey(entry.name) == "dailytotal" && entry.id == UUID.nameUUIDFromBytes(
+        "chiron:nutrition-notebook:${entry.date}".toByteArray(Charsets.UTF_8)
+    ).toString()
+
+fun roundedServings(entry: CalorieEntry): Double {
+    val rounded = ceil(entry.servings)
+    require(rounded.isFinite() && rounded >= 1.0 && rounded + 1.0 > rounded)
+    require((entry.caloriesPerServing * rounded).isFinite())
+    require((entry.proteinPerServing * rounded).isFinite())
+    return rounded
+}
+
+fun changeWholeServings(servings: Double, delta: Int): Double {
+    require(servings.isFinite() && servings >= 1.0 && servings == ceil(servings))
+    require(delta == -1 || delta == 1)
+    val result = servings + delta
+    require(result.isFinite() && result >= 1.0 && result != servings && result + 1.0 > result)
+    return result
+}
+
+data class CalorieRecoverySnapshot(val id: String, val origin: String, val originalJson: String) {
+    init {
+        require(id.isNotBlank() && origin.isNotBlank())
+        JSONObject(originalJson)
+    }
+}
+
 fun foodSuggestions(history: List<CalorieEntry>, query: String): List<CalorieEntry> {
-    val normalizedQuery = query.trim().lowercase(Locale.ROOT)
+    val normalizedQuery = foodNameKey(query)
     if (normalizedQuery.isEmpty()) return emptyList()
 
     return history.asSequence()
-        .map { it to it.name.trim() }
-        .filter { (_, name) -> name.isNotEmpty() }
-        .groupBy { (_, name) -> name.lowercase(Locale.ROOT) }
+        .filter { foodNameKey(it.name).isNotEmpty() }
+        .groupBy { listOf(foodNameKey(it.name), it.foodId, it.description,
+            it.caloriesPerServing, it.proteinPerServing) }
         .asSequence()
-        .filter { (name, _) -> name.contains(normalizedQuery) }
-        .sortedBy { (name, _) -> name }
+        .filter { (_, entries) -> foodNameKey(entries.first().name).contains(normalizedQuery) }
+        .sortedBy { (_, entries) -> foodNameKey(entries.first().name) }
         .map { (_, entries) ->
-            val (entry, name) = entries.maxWithOrNull(
-                compareBy<Pair<CalorieEntry, String>> { it.first.date }.thenBy { it.first.id }
-            )!!
-            entry.copy(name = name)
+            entries.maxWithOrNull(compareBy<CalorieEntry> { it.date }.thenBy { it.id })!!
         }
         .toList()
 }
@@ -54,7 +117,8 @@ data class CalorieTarget(val date: LocalDate, val calories: Double?, val protein
 
 data class CalorieHistory(
     val entries: List<CalorieEntry> = emptyList(),
-    val targets: List<CalorieTarget> = emptyList()
+    val targets: List<CalorieTarget> = emptyList(),
+    val recoverySnapshots: List<CalorieRecoverySnapshot> = emptyList()
 ) {
     fun targetFor(date: LocalDate): CalorieTarget? = targets.filter { it.date <= date }.maxByOrNull { it.date }
     fun globalTarget(): CalorieTarget? = targets.maxByOrNull { it.date }
@@ -66,7 +130,9 @@ data class CalorieHistory(
                 put(JSONObject().put("id", entry.id).put("date", entry.date.toString())
                     .put("name", entry.name).put("calories", entry.caloriesPerServing)
                     .put("protein", entry.proteinPerServing).put("servings", entry.servings)
-                    .put("description", entry.description))
+                    .put("description", entry.description).apply {
+                        entry.foodId?.let { put("foodId", it) }
+                    })
             }
         })
         put("targets", JSONArray().apply {
@@ -76,31 +142,71 @@ data class CalorieHistory(
                     .put("protein", target.protein ?: JSONObject.NULL))
             }
         })
+        if (recoverySnapshots.isNotEmpty()) put("recoverySnapshots", JSONArray().apply {
+            recoverySnapshots.forEach { snapshot ->
+                put(JSONObject().put("id", snapshot.id).put("origin", snapshot.origin)
+                    .put("originalJson", snapshot.originalJson))
+            }
+        })
     }.toString()
 
     companion object {
         fun parse(text: String): CalorieHistory {
-            val json = JSONObject(text)
-            require(json.getInt("version") == 1) { "Unsupported calorie history version" }
+            val json = JSONObject(text.trim().removePrefix("\uFEFF").trim())
+            require(json.get("version") is Number && json.get("version").toString() == "1") {
+                "Unsupported calorie history version"
+            }
             val entries = json.getJSONArray("entries")
             val targets = json.getJSONArray("targets")
             val result = CalorieHistory(
                 entries = (0 until entries.length()).map {
                     val row = entries.getJSONObject(it)
+                    require(listOf("id", "date", "name").all { key -> row.get(key) is String })
+                    require(listOf("calories", "protein", "servings").all { key -> row.get(key) is Number })
+                    require(!row.has("description") || row.get("description") is String)
                     CalorieEntry(row.getString("id"), LocalDate.parse(row.getString("date")),
                         row.getString("name"), row.getDouble("calories"), row.getDouble("protein"),
-                         row.getDouble("servings"), row.optString("description", ""))
+                         row.getDouble("servings"), row.optString("description", ""),
+                         parseFoodId(row))
                 },
                 targets = (0 until targets.length()).map {
                     val row = targets.getJSONObject(it)
+                    require(row.get("date") is String)
+                    require(listOf("calories", "protein").all { key ->
+                        row.has(key) && (row.isNull(key) || row.get(key) is Number)
+                    })
                     CalorieTarget(LocalDate.parse(row.getString("date")),
                         if (row.isNull("calories")) null else row.getDouble("calories"),
                         if (row.isNull("protein")) null else row.getDouble("protein"))
-                }
+                },
+                recoverySnapshots = parseSnapshots(json)
             )
             require(result.entries.map { it.id }.distinct().size == result.entries.size) { "Duplicate calorie entry IDs" }
             require(result.targets.map { it.date }.distinct().size == result.targets.size) { "Duplicate target dates" }
+            require(result.recoverySnapshots.map { it.id }.distinct().size == result.recoverySnapshots.size) {
+                "Duplicate recovery snapshot IDs"
+            }
             return result
+        }
+
+        private fun parseFoodId(row: JSONObject): String? {
+            if (!row.has("foodId") || row.isNull("foodId")) return null
+            val value = row.get("foodId")
+            require(value is String && value.isNotBlank())
+            return value
+        }
+
+        private fun parseSnapshots(json: JSONObject): List<CalorieRecoverySnapshot> {
+            if (!json.has("recoverySnapshots")) return emptyList()
+            val snapshots = json.getJSONArray("recoverySnapshots")
+            return (0 until snapshots.length()).map {
+                val row = snapshots.getJSONObject(it)
+                val id = row.get("id")
+                val origin = row.get("origin")
+                val originalJson = row.get("originalJson")
+                require(id is String && origin is String && originalJson is String)
+                CalorieRecoverySnapshot(id, origin, originalJson)
+            }
         }
     }
 }

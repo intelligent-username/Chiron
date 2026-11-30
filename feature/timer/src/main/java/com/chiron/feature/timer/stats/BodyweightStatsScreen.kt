@@ -52,6 +52,7 @@ fun BodyweightStatsScreen(
     }
     val state by viewModel.uiState.collectAsState()
     val calories by viewModel.calorieHistory.collectAsState()
+    val calorieStorage by viewModel.calorieStorageState.collectAsState()
     val calorieError by viewModel.calorieError.collectAsState()
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val displayedTab = selectedTab.coerceIn(0, 1)
@@ -102,13 +103,18 @@ fun BodyweightStatsScreen(
                     subtabStates.SaveableStateProvider(if (tab == 1) "calories" else "weight") {
                     if (tab == 1) {
                         CalorieScreen(
-                            history = calories,
+                             history = calories,
+                             storageState = calorieStorage,
                             weightState = state,
                             error = calorieError,
                             onSaveEntries = viewModel::saveCalorieEntries,
                             onSaveDay = viewModel::saveCalorieDay,
                             onDelete = viewModel::deleteCalorieEntry,
-                            onSaveTarget = viewModel::saveCalorieTarget,
+                             onSaveTarget = viewModel::saveCalorieTarget,
+                             onSaveFoodEditor = viewModel::saveCalorieEditor,
+                              onImportCalories = viewModel::importCalorieHistory,
+                             onExportRecovery = viewModel::exportCalorieRecovery,
+                             onRestoreRevision = viewModel::restoreCalorieRevision,
                             graphModifier = Modifier
                         )
                     } else BodyweightContent(

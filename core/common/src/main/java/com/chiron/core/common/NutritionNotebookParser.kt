@@ -83,7 +83,9 @@ data class CalorieTextPreview(
     val errors: List<String>,
     val ignoredLines: Int,
     val targets: List<CalorieTarget> = emptyList(),
-    val showCalorieGoal: Boolean? = null
+    val showCalorieGoal: Boolean? = null,
+    val recoverySnapshots: List<CalorieRecoverySnapshot> = emptyList(),
+    val sourceRaw: String? = null
 )
 
 object CalorieTextImporter {
@@ -91,12 +93,12 @@ object CalorieTextImporter {
         val input = text.trim().removePrefix("\uFEFF").trim()
         require(input.isNotEmpty()) { "Paste a nutrition log or calorie export first" }
         if (input.startsWith("{")) {
-            val history = CalorieHistory.parse(input)
+            val history = normalizeCalorieHistory(CalorieHistory.parse(input), input)
             val json = org.json.JSONObject(input)
             val showGoal = if (json.has("showCalorieGoal") && !json.isNull("showCalorieGoal")) {
                 json.getBoolean("showCalorieGoal")
             } else null
-            return CalorieTextPreview(history.entries, emptyList(), 0, history.targets, showGoal)
+            return CalorieTextPreview(history.entries, emptyList(), 0, history.targets, showGoal, history.recoverySnapshots, text)
         }
         val notebook = NutritionNotebookParser.parse(input, referenceYear)
         require(notebook.foods.isNotEmpty() || notebook.errors.isNotEmpty()) {

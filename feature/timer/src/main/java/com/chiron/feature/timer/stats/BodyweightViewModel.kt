@@ -9,6 +9,12 @@ import com.chiron.core.common.UserSettingsRepository
 import com.chiron.core.common.CalorieEntry
 import com.chiron.core.common.CalorieHistory
 import com.chiron.core.common.CalorieTarget
+import com.chiron.core.common.CalorieEditorSave
+import com.chiron.core.common.FoodReadState
+import com.chiron.core.common.FoodImport
+import com.chiron.core.common.FoodWriteKind
+import com.chiron.core.common.applyCalorieEditorSave
+import com.chiron.core.common.mergeCalorieHistory
 import com.chiron.core.database.ChironRepository
 import com.chiron.core.database.bodyweight.BodyweightImportConfig
 import com.chiron.core.database.bodyweight.BodyweightFileParser
@@ -35,6 +41,8 @@ class BodyweightViewModel(
     val uiState: StateFlow<BodyweightUiState> = _uiState.asStateFlow()
     private val _calorieHistory = MutableStateFlow(CalorieHistory())
     val calorieHistory: StateFlow<CalorieHistory> = _calorieHistory.asStateFlow()
+    private val _calorieStorageState = MutableStateFlow<FoodReadState?>(null)
+    val calorieStorageState: StateFlow<FoodReadState?> = _calorieStorageState.asStateFlow()
     private val _calorieError = MutableStateFlow<String?>(null)
     val calorieError: StateFlow<String?> = _calorieError.asStateFlow()
 
@@ -48,44 +56,116 @@ class BodyweightViewModel(
         userSettingsRepository?.let { settings ->
             viewModelScope.launch {
                 try {
-                    settings.calorieHistoryFlow.collect { _calorieHistory.value = it }
+                    collectCalorieStorage(settings)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    _calorieError.value = e.message ?: "Unable to load calorie history"
+                    val message = e.message ?: "Unable to load calorie history"
+                    _calorieError.value = message
+                    _calorieStorageState.value = _calorieStorageState.value?.copy(error = message)
                 }
             }
         }
     }
 
-    fun saveCalorieEntries(entries: List<CalorieEntry>) = updateCalories { history ->
+    private suspend fun collectCalorieStorage(settings: UserSettingsRepository) {
+        val attempted = mutableSetOf<String>()
+        var startupError = ensureCalorieSafety(settings)
+        var firstEmission = true
+        settings.calorieStorageFlow.collect { state ->
+            if (firstEmission && startupError != null) state.token?.let { attempted.add(it) }
+            firstEmission = false
+            _calorieStorageState.value = startupError?.let { state.copy(error = it) } ?: state
+            state.history?.let { _calorieHistory.value = it }
+            val token = state.token
+            if (state.error == null && state.history != null && state.needsUpgrade &&
+                token != null && attempted.add(token)) {
+                val previousError = startupError
+                startupError = ensureCalorieSafety(settings)
+                if (previousError != null && startupError == null) _calorieError.value = null
+                startupError?.let { _calorieStorageState.value = state.copy(error = it) }
+            } else if (startupError != null && token != null && token !in attempted) {
+                startupError = null
+                _calorieStorageState.value = state
+                _calorieError.value = null
+            }
+        }
+    }
+
+    private suspend fun ensureCalorieSafety(settings: UserSettingsRepository): String? = try {
+        settings.ensureFoodSafety()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        (e.message ?: "Unable to initialize calorie storage").also { _calorieError.value = it }
+    }
+
+    fun saveCalorieEntries(entries: List<CalorieEntry>, token: String) = updateCalories(token) { history ->
         val ids = entries.map { it.id }.toSet()
         history.copy(entries = history.entries.filterNot { it.id in ids } + entries)
     }
 
-    fun saveCalorieDay(entries: List<CalorieEntry>, originalIds: Set<String>) = updateCalories { history ->
+    fun saveCalorieDay(entries: List<CalorieEntry>, originalIds: Set<String>, token: String, complete: (Result<Unit>) -> Unit) = updateCaloriesWithCompletion(token, { history ->
         val updatedIds = entries.map { it.id }.toSet()
         history.copy(entries = history.entries.filterNot { it.id in originalIds || it.id in updatedIds } + entries)
-    }
+    }, complete)
 
-    fun deleteCalorieEntry(id: String) = updateCalories { history ->
+    fun deleteCalorieEntry(id: String, token: String) = updateCalories(token) { history ->
         history.copy(entries = history.entries.filterNot { it.id == id })
     }
 
-    fun saveCalorieTarget(target: CalorieTarget) = updateCalories { history ->
+    fun saveCalorieTarget(target: CalorieTarget, token: String, complete: (Result<Unit>) -> Unit) = updateCaloriesWithCompletion(token, { history ->
         history.copy(targets = history.targets.filterNot { it.date == target.date } + target)
+    }, complete)
+
+    fun saveCalorieEditor(request: CalorieEditorSave, onComplete: (Result<Unit>) -> Unit) =
+        updateCaloriesWithCompletion(request.expectedStorageToken, { applyCalorieEditorSave(it, request) }, onComplete)
+
+    fun importCalorieHistory(
+        incoming: FoodImport, replaceConflicts: Boolean, token: String, onComplete: (Result<Unit>) -> Unit
+    ) = updateCaloriesWithCompletion(token, { mergeCalorieHistory(it, incoming.history, replaceConflicts) },
+        onComplete, FoodWriteKind.Import, incoming)
+
+    private fun updateCaloriesWithCompletion(
+        token: String?, transform: (CalorieHistory) -> CalorieHistory, onComplete: (Result<Unit>) -> Unit,
+        kind: FoodWriteKind = FoodWriteKind.Save, incoming: FoodImport? = null
+    ) {
+        viewModelScope.launch {
+            val result = try {
+                val settings = userSettingsRepository ?: throw IllegalStateException("Calorie storage is unavailable")
+                settings.updateCalorieHistory(token ?: error("Reopen this draft before saving"), transform, kind, incoming)
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            _calorieError.value = result.exceptionOrNull()?.let { it.message ?: "Could not save calorie data" }
+            onComplete(result)
+        }
     }
 
-    private fun updateCalories(transform: (CalorieHistory) -> CalorieHistory) {
-        val settings = userSettingsRepository
-        if (settings == null) {
-            _calorieError.value = "Calorie storage is unavailable"
-            return
-        }
+    private fun updateCalories(token: String, transform: (CalorieHistory) -> CalorieHistory) {
+        updateCaloriesWithCompletion(token, transform, {})
+    }
+
+    fun exportCalorieRecovery(onComplete: (Result<String>) -> Unit) {
         viewModelScope.launch {
-            runCatching { settings.updateCalorieHistory(transform) }
-                .onSuccess { _calorieError.value = null }
-                .onFailure { _calorieError.value = it.message ?: "Could not save calorie data" }
+            val result = try {
+                Result.success((userSettingsRepository ?: error("Calorie storage is unavailable")).exportCalorieRecovery())
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            onComplete(result)
+        }
+    }
+
+    fun restoreCalorieRevision(id: String, token: String, bundle: String?, onComplete: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val result = try {
+                (userSettingsRepository ?: error("Calorie storage is unavailable")).restoreCalorieRevision(id, token, bundle)
+                Result.success(Unit)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            onComplete(result)
         }
     }
 

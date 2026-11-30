@@ -74,7 +74,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.chiron.core.common.CalorieEntry
 import com.chiron.core.common.CalorieHistory
+import com.chiron.core.common.CalorieEditorSave
 import com.chiron.core.common.CalorieTarget
+import com.chiron.core.common.FoodReadState
+import com.chiron.core.common.FoodImport
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.time.format.DateTimeFormatter
@@ -87,17 +90,22 @@ private val CalorieDateSaver = Saver<LocalDate, Long>(
     restore = { LocalDate.ofEpochDay(it) }
 )
 
-private data class PendingCalorieDayDeletion(val date: LocalDate, val entries: List<CalorieEntry>)
+private data class PendingCalorieDayDeletion(val date: LocalDate, val entries: List<CalorieEntry>, val token: String)
 
 @Composable
 fun CalorieScreen(
     history: CalorieHistory,
+    storageState: FoodReadState?,
     weightState: BodyweightUiState,
     error: String?,
-    onSaveEntries: (List<CalorieEntry>) -> Unit,
-    onSaveDay: (List<CalorieEntry>, Set<String>) -> Unit,
-    onDelete: (String) -> Unit,
-    onSaveTarget: (CalorieTarget) -> Unit,
+    onSaveEntries: (List<CalorieEntry>, String) -> Unit,
+    onSaveDay: (List<CalorieEntry>, Set<String>, String, (Result<Unit>) -> Unit) -> Unit,
+    onDelete: (String, String) -> Unit,
+    onSaveTarget: (CalorieTarget, String, (Result<Unit>) -> Unit) -> Unit,
+    onSaveFoodEditor: (CalorieEditorSave, (Result<Unit>) -> Unit) -> Unit,
+    onImportCalories: (FoodImport, Boolean, String, (Result<Unit>) -> Unit) -> Unit,
+    onExportRecovery: ((Result<String>) -> Unit) -> Unit,
+    onRestoreRevision: (String, String, String?, (Result<Unit>) -> Unit) -> Unit,
     graphModifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -109,14 +117,17 @@ fun CalorieScreen(
     var editorSession by rememberFoodEditorState()
     var editorGeneration by remember { mutableIntStateOf(0) }
     var editorHasImmediateMessage by remember { mutableStateOf(false) }
+    var editorSaving by remember { mutableStateOf(false) }
     var showTargets by rememberSaveable { mutableStateOf(false) }
     var targetCalories by rememberSaveable { mutableStateOf("") }
     var targetProtein by rememberSaveable { mutableStateOf("") }
     var targetEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
-    var showTransfer by remember { mutableStateOf(false) }
+    var targetToken by rememberSaveable { mutableStateOf<String?>(null) }
+    var showTransfer by rememberSaveable { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var pendingDayDeletion by remember { mutableStateOf<PendingCalorieDayDeletion?>(null) }
     var deletionMessage by remember { mutableStateOf<String?>(null) }
+    val token = storageState?.takeIf { it.error == null && !it.needsUpgrade && it.history != null }?.token
     val entries = remember(history.entries) { CalorieGraphCalculator.history(history.entries) }
     val today = LocalDate.now()
     val firstDate = history.entries.minOfOrNull { it.date }
@@ -134,24 +145,24 @@ fun CalorieScreen(
     val editorTicket = editorGeneration
     val editor: @Composable () -> Unit = {
         editorSession?.let { session ->
-            PersistentFoodEditor(session, history.entries,
+            PersistentFoodEditor(session, history,
                 onSessionChange = {
                     if (editorTicket == editorGeneration && editorSession != null) editorSession = it
                 },
                 onDismiss = {
-                    if (editorSession === session) {
+                    if (editorTicket == editorGeneration && editorSession != null) {
                         editorSession = null
                         editorGeneration++
                         editorHasImmediateMessage = false
                     }
                 },
-                onSave = save@{ savedEntries, originalIds ->
-                    if (editorSession !== session) return@save
-                    editorSession = null
-                    editorGeneration++
-                    editorHasImmediateMessage = false
-                    if (originalIds != null) onSaveDay(savedEntries, originalIds) else onSaveEntries(savedEntries)
+                onSave = { request, completion ->
+                    if (token == null) completion(Result.failure(IllegalStateException("Calorie storage is unavailable")))
+                    else onSaveFoodEditor(request) { result ->
+                        if (editorTicket == editorGeneration && editorSession != null) completion(result)
+                    }
                 },
+                onSavingChange = { if (editorTicket == editorGeneration) editorSaving = it },
                 onImmediateMessage = { editorHasImmediateMessage = true })
         }
     }
@@ -182,7 +193,8 @@ fun CalorieScreen(
 
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                key(date) {
+                // Keep the progress animation's state when navigating between days.
+                key("nutrition-summary") {
                     val dailyEntries = history.entries.filter { it.date == date }
                     val dailyTarget = target
                     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
@@ -210,11 +222,12 @@ fun CalorieScreen(
                                      Icon(Icons.Default.Settings, "Calorie settings", modifier = Modifier.offset(y = (-8).dp))
                                  }
                                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                                    DropdownMenuItem(text = { Text("Daily targets") }, onClick = {
+                                    DropdownMenuItem(text = { Text("Daily targets") }, enabled = token != null, onClick = {
                                         showMenu = false
                                         targetCalories = target?.calories?.toString() ?: ""
                                         targetProtein = target?.protein?.toString() ?: ""
-                                        targetEpochDay = (target?.date ?: LocalDate.now()).toEpochDay()
+                                         targetEpochDay = (target?.date ?: LocalDate.now()).toEpochDay()
+                                         targetToken = token
                                         showTargets = true
                                     })
                                     DropdownMenuItem(
@@ -238,10 +251,10 @@ fun CalorieScreen(
                 // Opening another slot must never discard an active raw draft.
                 if (editorSession == null) {
                     editorGeneration++
-                    editorSession = FoodEditorSession(date, listOf(FoodDraft()))
+                     editorSession = FoodEditorSession(date, listOf(FoodDraft()), storageToken = token)
                 }
             }, modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                enabled = editorSession == null,
+                 enabled = editorSession == null && token != null,
                 shape = RoundedCornerShape(12.dp)) {
                 Icon(Icons.Default.Add, contentDescription = null)
                 Text("Log food", modifier = Modifier.padding(start = 8.dp))
@@ -249,6 +262,9 @@ fun CalorieScreen(
             }
         }
         error?.let { message -> item(key = "error") { Text(message, color = MaterialTheme.colorScheme.error) } }
+        if (token == null) item(key = "storageError") {
+            Text(storageState?.error ?: "Calorie storage is loading or unavailable.", color = MaterialTheme.colorScheme.error)
+        }
         item(key = "graph") {
           Column {
             CalorieComparison(
@@ -287,7 +303,7 @@ fun CalorieScreen(
                 onControlledPageChange = { historyPage = it },
                 onControlledPageSizeChange = { historyPageSize = it; historyPage = 0 },
                 onEdit = { selectedDate ->
-                    if (editorSession != null) return@CalorieHistoryList
+                     if (editorSession != null || token == null) return@CalorieHistoryList
                     val dayEntries = history.entries.filter { it.date == selectedDate }
                     if (dayEntries.isNotEmpty()) {
                       editorGeneration++
@@ -296,18 +312,19 @@ fun CalorieScreen(
                         dayEntries.map { entry ->
                              FoodDraft(entry.id, entry.name, entry.caloriesPerServing.toString(),
                                  entry.proteinPerServing.toString(), entry.servings.toString(),
-                                 entry.description)
+                                  entry.description, entry.foodId)
                         },
-                        dayEntries.map { it.id }.toSet()
+                         dayEntries.map { it.id }.toSet(), token
                     )
                     }
                 },
-                onDelete = { selectedDate ->
+                 onDelete = { selectedDate ->
+                     if (token == null) return@CalorieHistoryList
                     val snapshot = history.entries.filter { it.date == selectedDate }
                         .sortedBy { it.id }.map { it.copy() }
                     deletionMessage = null
                     pendingDayDeletion = snapshot.takeIf { it.isNotEmpty() }?.let {
-                        PendingCalorieDayDeletion(selectedDate, it)
+                         PendingCalorieDayDeletion(selectedDate, it, token)
                     }
                 }
             )
@@ -315,9 +332,11 @@ fun CalorieScreen(
     }
     if (editorSession != null) {
         Dialog(onDismissRequest = {
-            editorSession = null
-            editorGeneration++
-            editorHasImmediateMessage = false
+            if (!editorSaving) {
+                editorSession = null
+                editorGeneration++
+                editorHasImmediateMessage = false
+            }
         }) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -337,22 +356,28 @@ fun CalorieScreen(
     if (showTargets) {
         TargetDialog(targetCalories, targetProtein, LocalDate.ofEpochDay(targetEpochDay),
             onCaloriesChange = { targetCalories = it }, onProteinChange = { targetProtein = it },
-            onDismiss = { showTargets = false }, onSave = {
-            onSaveTarget(it)
-            showTargets = false
+            onDismiss = { showTargets = false }, onSave = { target, complete ->
+             val expected = targetToken
+             if (expected == null || token == null) {
+                 complete(Result.failure(IllegalStateException("Storage unavailable. Close and reopen targets.")))
+             } else onSaveTarget(target, expected, complete)
         })
     }
     if (showTransfer) {
-        CalorieTransferDialog(history, showCalorieGoal, onDismiss = { showTransfer = false }, onImport = { imported, targets, graphGoal ->
-            onSaveEntries(imported)
-            targets.forEach(onSaveTarget)
-            graphGoal?.let {
-                showCalorieGoal = it
-                graphPreferences.edit().putBoolean("show_goal", it).apply()
-            }
-            imported.maxOfOrNull { it.date }?.let { importedDate ->
-                date = importedDate.coerceAtMost(LocalDate.now())
-                graphEnd = importedDate.coerceAtMost(LocalDate.now())
+         CalorieTransferDialog(history, showCalorieGoal, storageState, onExportRecovery, onRestoreRevision,
+             onDismiss = { showTransfer = false }, onImport = { imported, replace, graphGoal, expected, completion ->
+             onImportCalories(imported, replace, expected) { result ->
+                result.onSuccess {
+                    graphGoal?.let {
+                        showCalorieGoal = it
+                        graphPreferences.edit().putBoolean("show_goal", it).apply()
+                    }
+                     imported.history.entries.maxOfOrNull { it.date }?.let { importedDate ->
+                        date = importedDate.coerceAtMost(LocalDate.now())
+                        graphEnd = importedDate.coerceAtMost(LocalDate.now())
+                    }
+                }
+                completion(result)
             }
         })
     }
@@ -366,9 +391,9 @@ fun CalorieScreen(
             title = { Text("Delete all foods for this day?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Delete all ${snapshot.entries.size} food entries for " +
-                        "${snapshot.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL))}? " +
-                        "This cannot be undone.")
+                     Text("Delete all ${snapshot.entries.size} food entries for " +
+                         "${snapshot.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL))}? " +
+                         "The pre-deletion history is retained in Recovery.")
                     deletionMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
@@ -379,12 +404,16 @@ fun CalorieScreen(
                         .sortedBy { it.id }.map { it.copy() }
                     if (current.isEmpty()) {
                         closeDeletion()
-                    } else if (!calorieDayUnchanged(snapshot.date, snapshot.entries, history.entries)) {
-                        pendingDayDeletion = PendingCalorieDayDeletion(snapshot.date, current)
+                     } else if (token == null) {
+                         deletionMessage = "Storage unavailable. Reopen this confirmation."
+                     } else if (token != snapshot.token || !calorieDayUnchanged(snapshot.date, snapshot.entries, history.entries)) {
+                         pendingDayDeletion = PendingCalorieDayDeletion(snapshot.date, current, token)
                         deletionMessage = "Foods for this date changed. Review the updated count and confirm again."
                     } else {
-                        closeDeletion()
-                        onSaveDay(emptyList(), snapshot.entries.map { it.id }.toSet())
+                         onSaveDay(emptyList(), snapshot.entries.map { it.id }.toSet(), snapshot.token) { result ->
+                             result.onSuccess { closeDeletion() }
+                                 .onFailure { deletionMessage = it.message ?: "Could not delete day." }
+                         }
                     }
                 }) { Text("Delete day", color = MaterialTheme.colorScheme.error) }
             },
@@ -510,27 +539,39 @@ private fun OutlinedValueText(
 private fun TargetDialog(
     calories: String, protein: String, targetDate: LocalDate,
     onCaloriesChange: (String) -> Unit, onProteinChange: (String) -> Unit,
-    onDismiss: () -> Unit, onSave: (CalorieTarget) -> Unit
+    onDismiss: () -> Unit, onSave: (CalorieTarget, (Result<Unit>) -> Unit) -> Unit
 ) {
     var message by remember { mutableStateOf<String?>(null) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Daily targets") },
+    var saving by remember { mutableStateOf(false) }
+    var reopenRequired by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, title = { Text("Daily targets") },
         text = {
             Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Leave a target blank to turn it off.")
-                OutlinedTextField(calories, onCaloriesChange, label = { Text("Calories") }, singleLine = true,
+                OutlinedTextField(calories, onCaloriesChange, enabled = !saving, label = { Text("Calories") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                OutlinedTextField(protein, onProteinChange, label = { Text("Protein (g)") }, singleLine = true,
+                OutlinedTextField(protein, onProteinChange, enabled = !saving, label = { Text("Protein (g)") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                 message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { TextButton(onClick = {
+        confirmButton = { TextButton(enabled = !saving && !reopenRequired, onClick = {
             runCatching {
                 CalorieTarget(maxOf(LocalDate.now(), targetDate), calories.takeIf { it.isNotBlank() }?.toDouble(),
                     protein.takeIf { it.isNotBlank() }?.toDouble())
-            }.onSuccess(onSave).onFailure { message = "Targets must be positive numbers or blank." }
-        }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+            }.onSuccess { target ->
+                saving = true
+                message = null
+                onSave(target) { result ->
+                    saving = false
+                    result.onSuccess { onDismiss() }.onFailure {
+                        reopenRequired = true
+                        message = "${it.message ?: "Could not save targets."} Close and reopen targets to review again."
+                    }
+                }
+            }.onFailure { message = "Targets must be positive numbers or blank." }
+        }) { Text(if (saving) "Saving…" else "Save") } },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Cancel") } })
 }
 
 internal fun formatCalorieNumber(value: Double): String =

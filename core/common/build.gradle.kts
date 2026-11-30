@@ -25,4 +25,6 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences) // UserSettingsRepository
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
+    testImplementation("org.json:json:20260814")
 }

@@ -2,6 +2,9 @@ package com.chiron.calories
 
 import com.chiron.core.common.CalorieEntry
 import com.chiron.core.common.foodSuggestions
+import com.chiron.core.common.foodNameKey
+import com.chiron.core.common.conflictingFoodNames
+import com.chiron.core.common.sameFoodDetails
 import java.time.LocalDate
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -54,5 +57,19 @@ class FoodSuggestionsTest {
         } finally {
             Locale.setDefault(original)
         }
+    }
+
+    @Test
+    fun foodKeysAndConflictsUseExactDetails() {
+        val first = entry("1", " Green\u00a0Apple ")
+        val same = entry("2", "green apple")
+        val different = entry("3", "GREENAPPLE", calories = 100.01)
+        assertEquals("greenapple", foodNameKey(first.name))
+        assertTrue(sameFoodDetails(first, same))
+        assertEquals(emptySet<String>(), conflictingFoodNames(listOf(first, same)))
+        assertEquals(setOf("greenapple"), conflictingFoodNames(listOf(first, same, different)))
+        assertEquals(conflictingFoodNames(listOf(first, same, different)),
+            conflictingFoodNames(listOf(different, same, first)))
+        assertTrue(conflictingFoodNames(listOf(entry("4", " "), entry("5", "\t", calories = 2.0))).isEmpty())
     }
 }

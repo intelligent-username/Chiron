@@ -1,0 +1,125 @@
+package com.chiron.calories
+
+import com.chiron.core.common.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+
+class CalorieFoodOperationsTest {
+    private val date = LocalDate.of(2026, 1, 1)
+    private val first = CalorieEntry("a", date, "Oats", 40.0, 2.0, 1.0, foodId = "food")
+    private val second = first.copy(id = "b", date = date.plusDays(1), servings = 2.0)
+
+    @Test
+    fun normalizationKeepsRawAndVariants() {
+        val rows = listOf(first.copy(foodId = null, servings = 1.2),
+            second.copy(name = " O\u00a0ATS ", foodId = null),
+            first.copy(id = "c", foodId = null, caloriesPerServing = 50.0),
+            first.copy(id = "d", name = "", foodId = null))
+        val history = CalorieHistory(rows)
+        val raw = history.toJson()
+        val normalized = normalizeCalorieHistory(history, raw)
+        assertEquals(2.0, normalized.entries[0].servings, 0.0)
+        assertEquals(normalized.entries[0].foodId, normalized.entries[1].foodId)
+        assertNotEquals(normalized.entries[0].foodId, normalized.entries[2].foodId)
+        assertNull(normalized.entries[3].foodId)
+        assertEquals(raw, normalized.recoverySnapshots.single().originalJson)
+        assertEquals(normalized, normalizeCalorieHistory(normalized, normalized.toJson()))
+    }
+
+    @Test
+    fun overwriteAndCreateHaveDifferentScope() {
+        val history = CalorieHistory(listOf(first, second))
+        val changed = first.copy(name = "New oats", caloriesPerServing = 80.0)
+        val create = CalorieEditorSave(listOf(changed), setOf(first.id),
+            listOf(CalorieFoodEdit(first.id, FoodEditMode.CreateNew, "food")))
+        val detached = applyCalorieEditorSave(history, create)
+        assertNotEquals("food", detached.entries.first { it.id == "a" }.foodId)
+        assertEquals(second, detached.entries.first { it.id == "b" })
+        val overwrite = create.copy(foodEdits = listOf(CalorieFoodEdit("a", FoodEditMode.OverwriteExisting, "food")))
+        val updated = applyCalorieEditorSave(history, overwrite)
+        assertEquals(80.0, updated.entries.first { it.id == "b" }.caloriesPerServing, 0.0)
+        assertEquals(2.0, updated.entries.first { it.id == "b" }.servings, 0.0)
+    }
+
+    @Test
+    fun staleSnapshotsRejectChangesAndNewLinkedRows() {
+        val history = CalorieHistory(listOf(first, second))
+        val edit = CalorieFoodEdit("a", FoodEditMode.OverwriteExisting, "food")
+        val request = CalorieEditorSave(listOf(first.copy(name = "Renamed")), setOf("a"),
+            listOf(edit), history.entries)
+        val stale = listOf(
+            history.copy(entries = listOf(first.copy(servings = 3.0), second)),
+            history.copy(entries = listOf(second)),
+            history.copy(entries = listOf(first, second.copy(servings = 3.0))),
+            history.copy(entries = history.entries + second.copy(id = "c"))
+        )
+        stale.forEach { assertThrows(IllegalArgumentException::class.java) { applyCalorieEditorSave(it, request) } }
+        assertEquals(listOf(first, second), history.entries)
+    }
+
+    @Test
+    fun mergePreservesSnapshotsAndFoodIds() {
+        val snapshot = CalorieRecoverySnapshot("snapshot", "test", "{}")
+        val old = CalorieHistory(listOf(first), recoverySnapshots = listOf(snapshot))
+        val newer = CalorieHistory(listOf(first.copy(servings = 2.0)))
+        assertEquals(1.0, mergeCalorieHistory(old, newer, false).entries.single().servings, 0.0)
+        val replaced = mergeCalorieHistory(old, newer, true)
+        assertEquals(2.0, replaced.entries.single().servings, 0.0)
+        assertEquals("food", replaced.entries.single().foodId)
+        assertEquals(listOf(snapshot), replaced.recoverySnapshots)
+    }
+
+    @Test
+    fun saveRejectsFractionalAndBelowMinimumServings() {
+        val history = CalorieHistory(listOf(first))
+        listOf(0.5, 1.5).forEach { servings ->
+            val request = CalorieEditorSave(listOf(first.copy(servings = servings)), setOf(first.id))
+            assertThrows(IllegalArgumentException::class.java) { applyCalorieEditorSave(history, request) }
+        }
+        assertEquals(first, history.entries.single())
+    }
+
+    @Test
+    fun unnamedRowsRemainIndependentWithoutSharedFoodIds() {
+        val rows = (1..12).map { index ->
+            first.copy(id = "unnamed-$index", name = if (index % 2 == 0) " " else "", foodId = null)
+        }
+        val saved = applyCalorieEditorSave(CalorieHistory(), CalorieEditorSave(rows))
+        assertEquals(rows.size, saved.entries.size)
+        assertEquals(rows.size, saved.entries.map { it.id }.distinct().size)
+        assertTrue(saved.entries.all { it.foodId == null })
+    }
+
+    @Test
+    fun differentDetailsWithEquivalentNamesAreRejectedAtomically() {
+        val candidate = first.copy(id = "new", name = " O\u00a0 A T S ", foodId = null,
+            caloriesPerServing = 99.0)
+        val history = CalorieHistory(listOf(first))
+        assertThrows(IllegalArgumentException::class.java) {
+            applyCalorieEditorSave(history, CalorieEditorSave(listOf(candidate)))
+        }
+        assertEquals(listOf(first), history.entries)
+    }
+
+    @Test
+    fun overwriteRejectsChangedLinkedDetailsSinceOpening() {
+        val expected = CalorieHistory(listOf(first, second))
+        val current = expected.copy(entries = expected.entries.map { it.copy(description = "Changed elsewhere") })
+        val request = CalorieEditorSave(listOf(first.copy(name = "Renamed")), setOf(first.id),
+            listOf(CalorieFoodEdit(first.id, FoodEditMode.OverwriteExisting, "food")), expected.entries)
+        assertThrows(IllegalArgumentException::class.java) { applyCalorieEditorSave(current, request) }
+        assertEquals("Changed elsewhere", current.entries.first().description)
+    }
+
+    @Test
+    fun removingStaleDayRowRejectsWholeSave() {
+        val sameDay = second.copy(date = date)
+        val expected = CalorieHistory(listOf(first, sameDay))
+        val current = expected.copy(entries = listOf(first, sameDay.copy(servings = 3.0)))
+        val request = CalorieEditorSave(listOf(first), setOf(first.id, sameDay.id),
+            expectedEntries = expected.entries)
+        assertThrows(IllegalArgumentException::class.java) { applyCalorieEditorSave(current, request) }
+        assertEquals(2, current.entries.size)
+    }
+}

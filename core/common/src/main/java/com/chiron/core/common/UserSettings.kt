@@ -3,6 +3,7 @@ package com.chiron.core.common
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -24,7 +25,11 @@ class UserSettingsRepository(private val context: Context) {
 
     companion object {
         private val DISPLAY_IN_KG = booleanPreferencesKey("display_in_kg")
-        private val CALORIE_HISTORY = stringPreferencesKey("calorie_history")
+        private val CALORIE_HISTORY = stringPreferencesKey(LEGACY_HISTORY_KEY)
+        private val FOOD_KEYS = listOf(
+            CALORIE_HISTORY, stringPreferencesKey(SAFETY_BASELINE_KEY),
+            stringPreferencesKey(SAFETY_ARCHIVE_KEY), stringPreferencesKey(SAFETY_LINKS_KEY)
+        )
         private val SHOW_WORKOUT_VOLUME = booleanPreferencesKey("show_workout_volume")
         private val CUSTOM_LOCATIONS = stringSetPreferencesKey("custom_locations")
         private val SPOTIFY_ENABLED = booleanPreferencesKey("spotify_enabled")
@@ -47,12 +52,20 @@ class UserSettingsRepository(private val context: Context) {
     /** Portable preferences only: never restore device permissions, navigation IDs or migration flags. */
     suspend fun exportBackup(): String {
         val prefs = context.dataStore.data.first()
+        val values = foodValues(prefs)
+        val state = inspectFoodState(values)
+        check(state.error == null && state.history != null) {
+            state.error ?: "Food history unavailable; export recovery instead"
+        }
         return JSONObject().apply {
             put("version", 1)
             BACKUP_BOOLEAN_KEYS.forEach { put(it.name, prefs[it] ?: false) }
             put(DISTANCE_UNIT.name, DistanceUnit.fromString(prefs[DISTANCE_UNIT]).key)
             put(CUSTOM_LOCATIONS.name, JSONArray((prefs[CUSTOM_LOCATIONS] ?: emptySet()).sorted()))
-            prefs[CALORIE_HISTORY]?.let { put(CALORIE_HISTORY.name, JSONObject(it)) }
+            prefs[CALORIE_HISTORY]?.let {
+                put(CALORIE_HISTORY.name, JSONObject(serializeLegacyHistory(CalorieHistory.parse(it))))
+            }
+            put("calorie_safety", JSONObject(exportFoodRecovery(values)))
         }.toString()
     }
 
@@ -65,17 +78,19 @@ class UserSettingsRepository(private val context: Context) {
         additionalLocations: List<String> = emptyList(),
         mergeLocations: Boolean = true
     ) {
+        val token = requireFoodToken(context.dataStore.data.first())
         val backup = serialized?.let(::parseBackup)
         context.dataStore.edit { prefs ->
+            val values = foodValues(prefs)
+            check(inspectFoodState(values).token == token) { "Food history changed; retry restore" }
+            val transition = backup?.foodImport?.let { incoming ->
+                foodPatch(values, FoodCommand.Save(token, FoodWriteKind.BackupRestore, {
+                    mergeCalorieHistory(it, incoming.history, false)
+                }, incoming))
+            }
+            transition?.let { applyFoodPatch(prefs, it) }
             backup?.booleans?.forEach { (key, value) -> prefs[key] = value }
             backup?.distanceUnit?.let { prefs[DISTANCE_UNIT] = it }
-            backup?.calorieHistory?.let { incoming ->
-                val current = prefs[CALORIE_HISTORY]?.let(CalorieHistory::parse) ?: CalorieHistory()
-                prefs[CALORIE_HISTORY] = CalorieHistory(
-                    entries = (current.entries + incoming.entries).distinctBy { it.id },
-                    targets = (current.targets + incoming.targets).distinctBy { it.date }
-                ).toJson()
-            }
             val locations = (backup?.locations.orEmpty() + additionalLocations)
                 .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             prefs[CUSTOM_LOCATIONS] =
@@ -87,7 +102,7 @@ class UserSettingsRepository(private val context: Context) {
         val booleans: Map<Preferences.Key<Boolean>, Boolean>,
         val distanceUnit: String?,
         val locations: Set<String>,
-        val calorieHistory: CalorieHistory?
+        val foodImport: FoodImport?
     )
 
     private fun parseBackup(serialized: String): Backup {
@@ -110,24 +125,81 @@ class UserSettingsRepository(private val context: Context) {
                 value
             }.toSet()
         }.orEmpty()
-        val calorieHistory = if (json.has(CALORIE_HISTORY.name)) {
-            CalorieHistory.parse(json.getJSONObject(CALORIE_HISTORY.name).toString())
+        return Backup(booleans, unit, locations, parseBackupFood(json))
+    }
+
+    private fun parseBackupFood(json: JSONObject): FoodImport? {
+        val raw = if (json.has(CALORIE_HISTORY.name)) {
+            json.getJSONObject(CALORIE_HISTORY.name).toString()
         } else null
-        return Backup(booleans, unit, locations, calorieHistory)
+        val history = raw?.let(CalorieHistory::parse)
+        val bundle = if (json.has("calorie_safety")) {
+            parseFoodRecovery(json.getJSONObject("calorie_safety").toString())
+        } else null
+        if (bundle != null) {
+            require(bundle.current.present == (raw != null)) { "Inconsistent food backup presence" }
+            val bundleHistory = bundle.current.raw?.let(CalorieHistory::parse)
+            require(bundleHistory?.copy(recoverySnapshots = emptyList()) == history?.copy(recoverySnapshots = emptyList())) {
+                "Inconsistent food backup history"
+            }
+        }
+        if (history == null && bundle == null) return null
+        return FoodImport(history ?: CalorieHistory(), bundle?.current?.raw ?: raw, bundle)
     }
 
-    val calorieHistoryFlow: Flow<CalorieHistory> = context.dataStore.data.map { prefs ->
-        prefs[CALORIE_HISTORY]?.let(CalorieHistory::parse) ?: CalorieHistory()
+    private fun foodValues(prefs: Preferences): Map<String, String> =
+        FOOD_KEYS.mapNotNull { key -> prefs[key]?.let { key.name to it } }.toMap()
+
+    private fun requireFoodToken(prefs: Preferences): String {
+        val state = inspectFoodState(foodValues(prefs))
+        check(state.error == null && state.token != null) { state.error ?: "Food history unavailable" }
+        return state.token
     }
 
-    suspend fun updateCalorieHistory(transform: (CalorieHistory) -> CalorieHistory) {
+    private fun foodPatch(values: Map<String, String>, command: FoodCommand): Map<String, String> =
+        when (val result = planFoodTransition(values, command)) {
+            is FoodTransition.Success -> result.writes.also { writes ->
+                require(writes.keys.all { name -> FOOD_KEYS.any { it.name == name } })
+                if (command is FoodCommand.Upgrade) require(LEGACY_HISTORY_KEY !in writes)
+            }
+            is FoodTransition.Blocked -> error(result.reason)
+        }
+
+    private fun applyFoodPatch(prefs: MutablePreferences, patch: Map<String, String>) {
+        FOOD_KEYS.forEach { key -> patch[key.name]?.let { prefs[key] = it } }
+    }
+
+    private suspend fun applyFoodCommand(command: FoodCommand) {
         context.dataStore.edit { prefs ->
-            val current = prefs[CALORIE_HISTORY]?.let(CalorieHistory::parse) ?: CalorieHistory()
-            val updated = transform(current)
-            // Validate IDs and dates before committing the new value.
-            prefs[CALORIE_HISTORY] = CalorieHistory.parse(updated.toJson()).toJson()
+            val patch = foodPatch(foodValues(prefs), command)
+            applyFoodPatch(prefs, patch)
         }
     }
+
+    suspend fun ensureFoodSafety() = applyFoodCommand(FoodCommand.Upgrade)
+
+    val calorieStorageFlow: Flow<FoodReadState> = context.dataStore.data.map {
+        inspectFoodState(foodValues(it))
+    }
+
+    val calorieHistoryFlow: Flow<CalorieHistory> = calorieStorageFlow.map { state ->
+        check(state.error == null && state.history != null) { state.error ?: "Food history unavailable" }
+        state.history
+    }
+
+    suspend fun updateCalorieHistory(
+        expectedToken: String,
+        transform: (CalorieHistory) -> CalorieHistory,
+        kind: FoodWriteKind = FoodWriteKind.Save,
+        incoming: FoodImport? = null
+    ) = applyFoodCommand(FoodCommand.Save(expectedToken, kind, transform, incoming))
+
+    suspend fun exportCalorieRecovery(): String =
+        exportFoodRecovery(foodValues(context.dataStore.data.first()))
+
+    suspend fun restoreCalorieRevision(
+        revisionId: String, expectedToken: String, bundleJson: String? = null
+    ) = applyFoodCommand(FoodCommand.Restore(expectedToken, revisionId, bundleJson))
 
     val displayInKgFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[DISPLAY_IN_KG] ?: false

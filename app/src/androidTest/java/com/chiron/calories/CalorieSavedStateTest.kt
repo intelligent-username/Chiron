@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -21,6 +22,9 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import com.chiron.core.common.CalorieEntry
 import com.chiron.core.common.CalorieHistory
+import com.chiron.core.common.CalorieEditorSave
+import com.chiron.core.common.FoodEditMode
+import com.chiron.core.common.FoodReadState
 import com.chiron.core.common.CalorieTarget
 import com.chiron.feature.timer.BodyweightUiState
 import com.chiron.feature.timer.CalorieScreen
@@ -44,16 +48,30 @@ class CalorieSavedStateTest {
     private val deletes = mutableListOf<String>()
 
     @Composable
-    private fun Screen(history: CalorieHistory = CalorieHistory()) {
+    private fun Screen(
+        history: CalorieHistory = CalorieHistory(),
+        save: ((CalorieEditorSave, (Result<Unit>) -> Unit) -> Unit)? = null
+    ) {
         MaterialTheme {
             CalorieScreen(
                 history = history,
+                storageState = FoodReadState(history, "synthetic-token", emptyList(), false, null),
                 weightState = BodyweightUiState(isLoading = false),
                 error = null,
-                onSaveEntries = { additions.add(it) },
-                onSaveDay = { entries, ids -> replacements.add(entries to ids) },
-                onDelete = { deletes.add(it) },
-                onSaveTarget = { targets.add(it) }
+                onSaveEntries = { entries, _ -> additions.add(entries) },
+                onSaveDay = { entries, ids, _, complete -> replacements.add(entries to ids); complete(Result.success(Unit)) },
+                onDelete = { id, _ -> deletes.add(id) },
+                onSaveTarget = { target, _, complete -> targets.add(target); complete(Result.success(Unit)) },
+                onSaveFoodEditor = { request, complete ->
+                    if (save != null) save(request, complete) else {
+                        if (request.originalIds == null) additions.add(request.entries)
+                        else replacements.add(request.entries to request.originalIds!!)
+                        complete(Result.success(Unit))
+                    }
+                },
+                onImportCalories = { _, _, _, complete -> complete(Result.success(Unit)) },
+                onExportRecovery = { complete -> complete(Result.failure(IllegalStateException("Unavailable"))) },
+                onRestoreRevision = { _, _, _, complete -> complete(Result.failure(IllegalStateException("Unavailable"))) }
             )
         }
     }
@@ -76,6 +94,105 @@ class CalorieSavedStateTest {
             assertTrue(targets.isEmpty())
             assertTrue(deletes.isEmpty())
         }
+    }
+
+    private fun openDayEditor() {
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Edit"))
+        click("Edit")
+    }
+
+    private fun linkedHistory(): CalorieHistory {
+        val date = LocalDate.now().minusDays(2)
+        return CalorieHistory(listOf(CalorieEntry("linked", date, "Oats", 40.0, 2.0, 1.0, foodId = "food")))
+    }
+
+    @Test
+    fun dayCardsUseWholeServingControlsWithMinimum() {
+        compose.setContent { Screen(linkedHistory()) }
+        openDayEditor()
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        compose.onNodeWithContentDescription("Edit food details").assertExists()
+        compose.onNodeWithContentDescription("Decrease servings").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Increase servings").performClick()
+        compose.onNodeWithContentDescription("Decrease servings").performClick()
+        compose.onNodeWithContentDescription("Decrease servings").assertIsNotEnabled()
+        click("Save")
+        compose.runOnIdle { assertEquals(1.0, replacements.single().first.single().servings, 0.0) }
+    }
+
+    @Test
+    fun pencilOverwriteRequiresBothConfirmationsBeforeStagedSave() {
+        val requests = mutableListOf<CalorieEditorSave>()
+        compose.setContent {
+            Screen(linkedHistory()) { request, complete ->
+                requests.add(request)
+                complete(Result.success(Unit))
+            }
+        }
+        openDayEditor()
+        compose.onNodeWithContentDescription("Edit food details").performClick()
+        compose.onNodeWithText("Edit food").assertExists()
+        enter("Calories per serving", "75")
+        click("Done")
+        click("Overwrite existing")
+        compose.onNodeWithText("Overwrite existing food").assertExists()
+        assertTrue(requests.isEmpty())
+        click("Continue")
+        compose.onNodeWithText("Are you sure?").assertExists()
+        assertTrue(requests.isEmpty())
+        click("Overwrite")
+        assertTrue(requests.isEmpty())
+        click("Save")
+        compose.runOnIdle {
+            assertEquals(FoodEditMode.OverwriteExisting, requests.single().foodEdits.single().mode)
+            assertEquals(75.0, requests.single().entries.single().caloriesPerServing, 0.0)
+        }
+    }
+
+    @Test
+    fun failedAsynchronousSaveRetainsDraftAndSuccessDismisses() {
+        var completion: ((Result<Unit>) -> Unit)? = null
+        val requests = mutableListOf<CalorieEditorSave>()
+        compose.setContent {
+            Screen(linkedHistory()) { request, complete ->
+                requests.add(request)
+                completion = complete
+            }
+        }
+        openDayEditor()
+        compose.onNodeWithContentDescription("Increase servings").performClick()
+        click("Save")
+        compose.onNodeWithText("Saving…").assertIsNotEnabled()
+        compose.runOnIdle { completion!!(Result.failure(IllegalStateException("Save failed"))) }
+        compose.onNodeWithText("Save failed").assertExists()
+        compose.onNodeWithContentDescription("Edit food details").assertExists()
+        click("Save")
+        compose.runOnIdle {
+            assertEquals(2, requests.size)
+            assertEquals(2.0, requests.last().entries.single().servings, 0.0)
+            completion!!(Result.success(Unit))
+        }
+        compose.onNodeWithContentDescription("Edit food details").assertDoesNotExist()
+    }
+
+    @Test
+    fun detailDraftAndConfirmationRestoreAndCancelWithoutWrites() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { Screen(linkedHistory()) }
+        openDayEditor()
+        compose.onNodeWithContentDescription("Edit food details").performClick()
+        enter("Calories per serving", "1..")
+        restoration.emulateSavedInstanceStateRestore()
+        field("Calories per serving").assert(hasText("1.."))
+        enter("Calories per serving", "75")
+        click("Done")
+        click("Overwrite existing")
+        click("Continue")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Are you sure?").assertExists()
+        compose.onAllNodesWithText("Cancel")[1].performClick()
+        click("Cancel")
+        assertNoWrites()
     }
 
     @Test
@@ -117,13 +234,16 @@ class CalorieSavedStateTest {
         enter("Protein per serving (g)", "3")
         enter("Servings", "1.5")
         compose.onNodeWithText("Save").performClick()
+        assertNoWrites()
+        enter("Servings", "2")
+        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle {
             assertEquals(1, additions.size)
             val saved = additions.single()
             assertEquals(listOf("First draft", "Last draft"), saved.map { it.name })
             assertTrue(saved.all { it.date == selectedDate })
             assertEquals(2, saved.map { it.id }.toSet().size)
-            assertEquals(150.0, saved[0].calories, 0.0)
+            assertEquals(200.0, saved[0].calories, 0.0)
             assertEquals(500.0, saved[1].calories, 0.0)
             assertTrue(replacements.isEmpty())
         }
@@ -140,20 +260,18 @@ class CalorieSavedStateTest {
         restoration.setContent { Screen(CalorieHistory(entries = originals)) }
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Edit"))
         click("Edit")
-        enter("Calories per serving", "210.5", 1)
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onAllNodesWithText("Remove row")[0].performScrollTo().performClick()
         click("+ Add row")
-        enter("Name (optional)", "New food", 1)
-        enter("Calories per serving", "50", 1)
-        enter("Protein per serving (g)", "2", 1)
-        enter("Servings", "3", 1)
+        enter("Name (optional)", "New food")
+        enter("Calories per serving", "50")
+        enter("Protein per serving (g)", "2")
+        click("Done")
 
         restoration.emulateSavedInstanceStateRestore()
 
-        field("Name (optional)").assert(hasText("Beta"))
-        field("Calories per serving").assert(hasText("210.5"))
-        field("Name (optional)", 1).assert(hasText("New food"))
-        compose.onNodeWithText("Log food · $date").assertExists()
+        compose.onNodeWithText("Beta").assertExists()
+        compose.onNodeWithText("New food").assertExists()
         assertNoWrites()
         compose.onNodeWithText("Save").performClick()
         compose.runOnIdle {
@@ -165,8 +283,8 @@ class CalorieSavedStateTest {
             assertEquals("original-b", saved.first().id)
             assertTrue(saved.last().id !in originalIds)
             assertTrue(saved.all { it.date == date })
-            assertEquals(421.0, saved.first().calories, 0.0)
-            assertEquals(150.0, saved.last().calories, 0.0)
+            assertEquals(400.0, saved.first().calories, 0.0)
+            assertEquals(50.0, saved.last().calories, 0.0)
             assertTrue(deletes.isEmpty())
         }
     }
