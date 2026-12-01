@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,7 +40,33 @@ import com.chiron.core.ui.theme.ElectricBlue
 import com.chiron.feature.timer.BodyweightViewModel
 import com.chiron.feature.timer.CalorieScreen
 import com.chiron.feature.timer.BodyweightContent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import java.time.Duration
+import java.time.LocalDate
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+
+internal val LocalStatsToday = compositionLocalOf { LocalDate.now() }
+
+@Composable
+private fun rememberStatsToday(): LocalDate {
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = ZonedDateTime.now()
+                today = now.toLocalDate()
+                val midnight = today.plusDays(1).atStartOfDay(now.zone)
+                delay(Duration.between(now, midnight).toMillis().coerceIn(250L, 30_000L))
+            }
+        }
+    }
+    return today
+}
 
 @Composable
 fun BodyweightStatsScreen(
@@ -47,7 +74,8 @@ fun BodyweightStatsScreen(
     onImportClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(Unit) {
+    val today = rememberStatsToday()
+    LaunchedEffect(today) {
         viewModel.checkDayRollover()
     }
     val state by viewModel.uiState.collectAsState()
@@ -93,7 +121,8 @@ fun BodyweightStatsScreen(
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxSize()) {
-                  CompositionLocalProvider(
+                   CompositionLocalProvider(
+                       LocalStatsToday provides today,
                       LocalStatsChartMotion provides chartMotion,
                       LocalStatsChartMode provides displayedTab,
                       LocalStatsChartColor provides chartColor

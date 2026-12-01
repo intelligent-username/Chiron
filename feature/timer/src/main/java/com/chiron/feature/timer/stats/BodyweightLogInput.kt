@@ -77,7 +77,7 @@ fun BodyweightLogInput(
     var customDateIso by rememberSaveable { mutableStateOf<String?>(null) }
     val unit = if (localInKg) "kg" else "lbs"
     val zone = ZoneId.systemDefault()
-    val today = LocalDate.now()
+    val today = LocalStatsToday.current
     val selectedDate = customDateIso?.let { iso ->
         runCatching { LocalDate.parse(iso) }.getOrNull()
     }?.coerceAtMost(today) ?: today

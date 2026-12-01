@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -33,18 +35,19 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +68,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -78,12 +84,12 @@ import com.chiron.core.common.CalorieEditorSave
 import com.chiron.core.common.CalorieTarget
 import com.chiron.core.common.FoodReadState
 import com.chiron.core.common.FoodImport
+import com.chiron.core.common.TimelineWindow
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import com.chiron.core.ui.theme.MonospaceFamily
-import com.chiron.core.ui.components.WeekNavigator
 
 private val CalorieDateSaver = Saver<LocalDate, Long>(
     save = { it.toEpochDay() },
@@ -109,11 +115,24 @@ fun CalorieScreen(
     graphModifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val today = LocalStatsToday.current
     val graphPreferences = remember(context) { context.getSharedPreferences("calorie_graph", android.content.Context.MODE_PRIVATE) }
     var showCalorieGoal by remember { mutableStateOf(graphPreferences.getBoolean("show_goal", true)) }
-    var date by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(LocalDate.now()) }
+    var graphProtein by remember { mutableStateOf(graphPreferences.getBoolean("graph_protein", false)) }
+    var graphCalories by remember {
+        mutableStateOf(graphPreferences.getBoolean("graph_calories", !graphProtein))
+    }
+    var date by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(today) }
     var weeks by rememberSaveable { mutableStateOf(2) }
-    var graphEnd by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(LocalDate.now()) }
+    var graphEnd by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(today) }
+    var graphStartEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var lastObservedDay by rememberSaveable { mutableStateOf(today.toEpochDay()) }
+    LaunchedEffect(today) {
+        val previousDay = LocalDate.ofEpochDay(lastObservedDay)
+        if (date == previousDay) date = today
+        if (graphStartEpochDay == null && graphEnd == previousDay) graphEnd = today
+        lastObservedDay = today.toEpochDay()
+    }
     var editorSession by rememberFoodEditorState()
     var editorGeneration by remember { mutableIntStateOf(0) }
     var editorHasImmediateMessage by remember { mutableStateOf(false) }
@@ -124,19 +143,20 @@ fun CalorieScreen(
     var targetEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
     var targetToken by rememberSaveable { mutableStateOf<String?>(null) }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
-    var showMenu by remember { mutableStateOf(false) }
+    var showMenu by rememberSaveable { mutableStateOf(false) }
     var pendingDayDeletion by remember { mutableStateOf<PendingCalorieDayDeletion?>(null) }
     var deletionMessage by remember { mutableStateOf<String?>(null) }
     val token = storageState?.takeIf { it.error == null && !it.needsUpgrade && it.history != null }?.token
     val entries = remember(history.entries) { CalorieGraphCalculator.history(history.entries) }
-    val today = LocalDate.now()
     val firstDate = history.entries.minOfOrNull { it.date }
     val maxWeeks = firstDate?.let {
         ((ChronoUnit.DAYS.between(it, today).coerceAtLeast(0) + 7) / 7).toInt().coerceIn(2, 520)
     } ?: 2
     val displayedWeeks = weeks.coerceIn(1, maxWeeks)
-    val graphWindow = remember(graphEnd, displayedWeeks, history.entries, today) {
-        CalorieGraphCalculator.window(graphEnd, displayedWeeks, history.entries, today)
+    val graphWindow = remember(graphEnd, graphStartEpochDay, displayedWeeks, history.entries, today) {
+        graphStartEpochDay?.let { start ->
+            TimelineWindow.startingAt(LocalDate.ofEpochDay(start), displayedWeeks * 7, firstDate, today)
+        } ?: CalorieGraphCalculator.window(graphEnd, displayedWeeks, history.entries, today)
     }
     val target = history.globalTarget()
     val listState = rememberLazyListState()
@@ -181,12 +201,12 @@ fun CalorieScreen(
                 Column(Modifier.weight(1f).clickable {
                     showStatsDatePicker(context, date) { date = it }
                 }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (date == LocalDate.now()) "Today" else date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()),
+                    Text(if (date == today) "Today" else date.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()),
                         style = MaterialTheme.typography.titleMedium)
                     Text(date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { date = date.plusDays(1).coerceAtMost(LocalDate.now()) }, enabled = date < today) {
+                IconButton(onClick = { date = date.plusDays(1).coerceAtMost(today) }, enabled = date < today) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next day")
                 }
             }
@@ -217,32 +237,9 @@ fun CalorieScreen(
                                 }
                             }
                         }
-                             Box {
-                                 IconButton(onClick = { showMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                     Icon(Icons.Default.Settings, "Calorie settings", modifier = Modifier.offset(y = (-8).dp))
-                                 }
-                                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                                    DropdownMenuItem(text = { Text("Daily targets") }, enabled = token != null, onClick = {
-                                        showMenu = false
-                                        targetCalories = target?.calories?.toString() ?: ""
-                                        targetProtein = target?.protein?.toString() ?: ""
-                                         targetEpochDay = (target?.date ?: LocalDate.now()).toEpochDay()
-                                         targetToken = token
-                                        showTargets = true
-                                    })
-                                    DropdownMenuItem(
-                                        text = { Text("Graph Calorie Goal") },
-                                        leadingIcon = { Checkbox(checked = showCalorieGoal, onCheckedChange = null) },
-                                        onClick = {
-                                            showCalorieGoal = !showCalorieGoal
-                                            graphPreferences.edit().putBoolean("show_goal", showCalorieGoal).apply()
-                                        }
-                                    )
-                                    DropdownMenuItem(text = { Text("Import / export") }, onClick = { showMenu = false; showTransfer = true })
-                                    if (date != LocalDate.now()) DropdownMenuItem(text = { Text("Back to today") },
-                                        onClick = { showMenu = false; date = LocalDate.now() })
-                                }
-                            }
+                         IconButton(onClick = { showMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                             Icon(Icons.Default.Settings, "Calorie settings")
+                         }
                     }
                 }
             }
@@ -275,20 +272,40 @@ fun CalorieScreen(
                 maxWeeks = maxWeeks,
                 onWeeksChange = {
                     weeks = it
-                    graphEnd = today
+                    if (graphStartEpochDay == null) graphEnd = today
                 },
                 showCalorieGoal = showCalorieGoal,
+                graphProtein = graphProtein,
+                graphCalories = graphCalories,
                 modifier = graphModifier
             )
             Spacer(Modifier.height(4.dp))
-            val formatter = DateTimeFormatter.ofPattern("MMM d")
-            WeekNavigator(
-                weekLabel = "${graphWindow.start.format(formatter)} – ${graphWindow.end.format(formatter)}",
-                canGoPrev = graphWindow.canGoPrevious,
-                canGoNext = graphWindow.canGoNext,
-                onPrev = { graphEnd = graphWindow.previous().end },
-                onNext = { graphEnd = graphWindow.next().end }
+            val formatter = DateTimeFormatter.ofPattern(
+                if (graphWindow.start.year != today.year || graphWindow.end.year != today.year)
+                    "EEE, MMM d, uuuu" else "EEE, MMM d"
             )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = graphWindow.canGoPrevious, onClick = {
+                    val previous = graphWindow.previous()
+                    if (graphStartEpochDay != null) graphStartEpochDay = previous.start.toEpochDay()
+                    else graphEnd = previous.end
+                }) { Icon(Icons.Default.ChevronLeft, "Previous chart period") }
+                TextButton(modifier = Modifier.weight(1f).heightIn(min = 48.dp).semantics {
+                    contentDescription = "Choose chart starting date. Currently ${graphWindow.start} through ${graphWindow.end}."
+                }, onClick = {
+                    showStatsDatePicker(context, graphWindow.start) { selectedStart ->
+                        graphStartEpochDay = selectedStart.toEpochDay()
+                    }
+                }) {
+                    Text("${graphWindow.start.format(formatter)} – ${graphWindow.end.format(formatter)}",
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(enabled = graphWindow.canGoNext, onClick = {
+                    val next = graphWindow.next()
+                    if (graphStartEpochDay != null) graphStartEpochDay = next.start.toEpochDay()
+                    else graphEnd = next.end
+                }) { Icon(Icons.Default.ChevronRight, "Next chart period") }
+            }
           }
         }
         item(key = "history") {
@@ -329,6 +346,84 @@ fun CalorieScreen(
                 }
             )
         }
+    }
+    if (showMenu) {
+        AlertDialog(
+            onDismissRequest = { showMenu = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Settings, null, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Nutrition settings")
+                }
+            },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Graph", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)) {
+                        Column {
+                            NutritionGraphCheckbox("Graph calories", "Daily calories · kcal",
+                                graphCalories, NutritionCalorieColor) {
+                                graphCalories = it
+                                graphPreferences.edit().putBoolean("graph_calories", it).apply()
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
+                            NutritionGraphCheckbox("Graph protein", "Daily protein · grams",
+                                graphProtein, NutritionProteinColor) {
+                                graphProtein = it
+                                graphPreferences.edit().putBoolean("graph_protein", it)
+                                    .putBoolean("graph_calories", graphCalories).apply()
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
+                            NutritionGraphSwitch("Show goal line",
+                                "Show targets for the selected nutrients.",
+                                showCalorieGoal) {
+                                showCalorieGoal = it
+                                graphPreferences.edit().putBoolean("show_goal", it).apply()
+                            }
+                        }
+                    }
+                    Text("Food log", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)) {
+                        Column {
+                            NutritionSettingsAction("Daily targets", "Set calorie and protein goals.",
+                                enabled = token != null) {
+                                showMenu = false
+                                targetCalories = target?.calories?.toString() ?: ""
+                                targetProtein = target?.protein?.toString() ?: ""
+                                targetEpochDay = (target?.date ?: today).toEpochDay()
+                                targetToken = token
+                                showTargets = true
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
+                            NutritionSettingsAction("Import / export", "JSON, text, and recovery files.") {
+                                showMenu = false
+                                showTransfer = true
+                            }
+                        }
+                    }
+                    if (date != today || graphEnd != today || graphStartEpochDay != null) {
+                        NutritionSettingsAction("Back to today", "Reset the log date and show the latest graph.") {
+                            date = today
+                            graphEnd = today
+                            graphStartEpochDay = null
+                            showMenu = false
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMenu = false }) { Text("Done") } }
+        )
     }
     if (editorSession != null) {
         Dialog(onDismissRequest = {
@@ -419,6 +514,54 @@ fun CalorieScreen(
             },
             dismissButton = { TextButton(onClick = { closeDeletion() }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun NutritionGraphCheckbox(
+    title: String, description: String, checked: Boolean, color: Color,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+        .padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = color)
+            Text(description, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Checkbox(checked = checked, onCheckedChange = null,
+            colors = CheckboxDefaults.colors(checkedColor = color))
+    }
+}
+
+@Composable
+private fun NutritionGraphSwitch(
+    title: String, description: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit
+) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+        .padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(description, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun NutritionSettingsAction(
+    title: String, description: String, enabled: Boolean = true, onClick: () -> Unit
+) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(description, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

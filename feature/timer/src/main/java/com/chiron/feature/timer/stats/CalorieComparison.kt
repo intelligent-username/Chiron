@@ -26,8 +26,10 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +72,8 @@ import kotlin.math.sqrt
 
 private val WeightColor = Color(0xFF42A5F5)
 private val CalorieColor = Color(0xFFFFA726)
-private val TargetLineColor = Color(0xFFEF5350)
+internal val NutritionProteinColor = Color(0xFFF06292)
+internal val NutritionCalorieColor = CalorieColor
 private val TooltipDateFormatter = DateTimeFormatter.ofPattern("EEEE MMM d")
 private val TooltipDashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
 private val TooltipCornerRadius = CornerRadius(8f, 8f)
@@ -101,7 +104,9 @@ internal fun CalorieComparison(
     maxWeeks: Int,
     onWeeksChange: (Int) -> Unit,
     showCalorieGoal: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    graphProtein: Boolean = false,
+    graphCalories: Boolean = true
 ) {
     var overlay by rememberSaveable { mutableStateOf(false) }
     var lag by rememberSaveable { mutableIntStateOf(0) }
@@ -124,12 +129,19 @@ internal fun CalorieComparison(
     val weightMin = validWeights.minOrNull() ?: 0.0
     val weightMax = (validWeights.maxOrNull() ?: weightMin).coerceAtLeast(weightMin + if (state.displayInKg) 0.5 else 1.0)
 
-    val dailyTarget = history.globalTarget()?.calories
-    val calorieValuesForScale = points.map { it.calories }.filter { it > 0.0 } +
+    val proteinOnly = graphProtein && !graphCalories
+    val showProteinAxis = graphProtein && graphCalories
+    val hasNutrition = graphCalories || graphProtein
+    val nutritionValues = remember(points, proteinOnly) {
+        points.map { if (proteinOnly) it.protein else it.calories }
+    }
+    val dailyTarget = history.globalTarget()?.let { if (proteinOnly) it.protein else it.calories }
+    val scaleStep = if (proteinOnly) 25.0 else 500.0
+    val nutritionValuesForScale = nutritionValues.filter { it > 0.0 } +
         listOfNotNull(dailyTarget.takeIf { showCalorieGoal })
-    val calorieMin = calorieValuesForScale.minOrNull()?.let { floor(it / 500.0) * 500.0 } ?: 0.0
-    val calorieMax = (ceil((calorieValuesForScale.maxOrNull() ?: 0.0) / 500.0) * 500.0)
-        .coerceAtLeast(calorieMin + 500.0)
+    val nutritionMin = nutritionValuesForScale.minOrNull()?.let { floor(it / scaleStep) * scaleStep } ?: 0.0
+    val nutritionMax = (ceil((nutritionValuesForScale.maxOrNull() ?: 0.0) / scaleStep) * scaleStep)
+        .coerceAtLeast(nutritionMin + scaleStep)
 
     val measurer = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
@@ -137,46 +149,77 @@ internal fun CalorieComparison(
     val tooltipBackground = SolidSlate
     val tooltipBorder = ThinOutline
     val axisStyle = TextStyle(color = colors.onSurfaceVariant, fontSize = 10.sp, fontFamily = MonospaceFamily)
-    val targetCalorieTicks = remember(calorieMin, calorieMax, axisStyle, measurer) {
-        (0..4).map { measurer.measure("%.0f".format(calorieMin + (calorieMax - calorieMin) * it / 4), axisStyle) }
+    val targetNutritionTicks = remember(nutritionMin, nutritionMax, axisStyle, measurer) {
+        (0..4).map { measurer.measure("%.0f".format(nutritionMin + (nutritionMax - nutritionMin) * it / 4), axisStyle) }
     }
     val targetWeightTicks = remember(weightMin, weightMax, axisStyle, measurer) {
         (0..4).map { measurer.measure("%.1f".format(weightMin + (weightMax - weightMin) * it / 4), axisStyle) }
     }
-    val target = remember(points, weights, calorieMin, calorieMax, weightMin, weightMax,
-        showWeightAxis, targetCalorieTicks, targetWeightTicks) {
+    val target = remember(points, nutritionValues, weights, nutritionMin, nutritionMax, weightMin, weightMax, hasNutrition,
+        showWeightAxis, targetNutritionTicks, targetWeightTicks) {
         val ids = points.map { it.date.toString() }
-        ChartFrame(calorieMin, calorieMax, weightMin, weightMax,
-            targetCalorieTicks.maxOf { it.size.width }.toFloat(),
+        ChartFrame(nutritionMin, nutritionMax, weightMin, weightMax,
+            targetNutritionTicks.maxOf { it.size.width }.toFloat(),
             if (showWeightAxis) targetWeightTicks.maxOf { it.size.width }.toFloat() else 0f,
             if (showWeightAxis) 1f else 0f,
-            chartSeries(points.map { it.calories }, ids),
+            chartSeries(if (hasNutrition) nutritionValues else emptyList(), ids),
             chartSeries(if (showWeightAxis) weights else emptyList(), ids,
                 points.filter { it.actualWeight }.map { it.date.toString() }.toSet()))
     }
-    val motion = rememberChartMotion(target, state.displayInKg)
-    val latestTarget = points.lastOrNull()?.calories ?: 0.0
-    val latestCalories by animateFloatAsState(
-        targetValue = latestTarget.toFloat(),
-        animationSpec = tween(180), label = "currentCalories")
-    val primaryColor = LocalStatsChartColor.current ?: CalorieColor
+    val motion = rememberChartMotion(target, Triple(state.displayInKg, graphCalories, graphProtein))
+    val proteinTarget = history.globalTarget()?.protein
+    val proteinScaleValues = points.map { it.protein }.filter { it > 0.0 } +
+        listOfNotNull(proteinTarget.takeIf { showCalorieGoal })
+    val proteinMin = floor((proteinScaleValues.minOrNull() ?: 0.0) / 25.0) * 25.0
+    val proteinMax = (ceil((proteinScaleValues.maxOrNull() ?: 0.0) / 25.0) * 25.0)
+        .coerceAtLeast(proteinMin + 25.0)
+    val proteinFrame = remember(points, proteinMin, proteinMax, showProteinAxis) {
+        ChartFrame(proteinMin, proteinMax, 0.0, 1.0, 0f, 0f, 0f,
+            chartSeries(if (showProteinAxis) points.map { it.protein } else emptyList(),
+                points.map { it.date.toString() }),
+            chartSeries(emptyList(), emptyList()))
+    }
+    // Keep this independent of the shared weight/calorie tab transition.
+    val proteinChartState = remember { SharedStatsChartMotion() }
+    CompositionLocalProvider(LocalStatsChartMotion provides proteinChartState) {
+        rememberChartMotion(proteinFrame, "protein")
+    }
+    val proteinMotion = checkNotNull(proteinChartState.motion)
+    val visibleTotal = nutritionValues.sum()
+    val animatedTotal by key(proteinOnly) {
+        animateFloatAsState(targetValue = visibleTotal.toFloat(),
+            animationSpec = tween(180), label = "visibleNutritionTotal")
+    }
+    val unitLabel = if (proteinOnly) "g protein" else "kcal"
+    val primaryColor = if (proteinOnly) NutritionProteinColor else CalorieColor
 
     StatsChartCard(
         modifier = modifier,
         header = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
+             Column(Modifier.weight(1f)) {
                 Box(Modifier.height(24.dp), contentAlignment = Alignment.CenterStart) {
-                    Text("Calorie trend", style = MaterialTheme.typography.titleMedium)
+                    Text(when {
+                        showProteinAxis -> "Nutrition trend"
+                        proteinOnly -> "Protein trend"
+                        graphCalories -> "Calorie trend"
+                        else -> "Nutrition trend"
+                    },
+                        style = MaterialTheme.typography.titleMedium)
                 }
                 Box(Modifier.height(48.dp), contentAlignment = Alignment.CenterStart) {
                     Text("Touch chart to inspect", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                Box(Modifier.height(24.dp), contentAlignment = Alignment.CenterEnd) {
-                Text("${formatCalorieNumber(if (latestCalories == latestTarget.toFloat()) latestTarget else latestCalories.toDouble())} kcal", fontFamily = MonospaceFamily,
-                    style = MaterialTheme.typography.titleSmall)
+                 Column(horizontalAlignment = Alignment.End) {
+                 if (hasNutrition) {
+                 Text("${formatCalorieNumber(if (animatedTotal == visibleTotal.toFloat()) visibleTotal else animatedTotal.toDouble())} $unitLabel total", fontFamily = MonospaceFamily,
+                     style = MaterialTheme.typography.titleSmall, color = primaryColor)
+                 }
+                 if (showProteinAxis) Text("${formatCalorieNumber(points.sumOf { it.protein })} g protein total",
+                     fontFamily = MonospaceFamily, style = MaterialTheme.typography.labelSmall,
+                     color = NutritionProteinColor)
                 }
                 Row(
                     Modifier.heightIn(min = 48.dp).toggleable(overlay, role = Role.Checkbox, onValueChange = {
@@ -199,18 +242,21 @@ internal fun CalorieComparison(
                 .fillMaxSize()
                 .semantics {
                     contentDescription = (selectedPoint ?: points.lastOrNull())?.let {
-                        "${it.date}: ${it.calories} calories, ${it.protein} grams protein"
-                    } ?: "Calorie graph"
-                }
-                .pointerInput(points, motion) {
+                        if (graphProtein) "${it.date}: ${it.protein} grams protein, ${it.calories} calories"
+                        else "${it.date}: ${it.calories} calories, ${it.protein} grams protein"
+                     } ?: "Nutrition graph"
+                 }
+                 .pointerInput(points, motion, showProteinAxis) {
                     awaitEachGesture {
                         fun select(x: Float) {
                             val frame = motion.frame
                              val left = 64.dp.toPx()
-                             val right = (16 + 48 * frame.overlayAlpha).dp.toPx()
+                              val right = (16 + 48 * frame.overlayAlpha + if (showProteinAxis) 56 else 0).dp.toPx()
                             val width = (size.width - left - right).coerceAtLeast(1f)
                             selectedDate = points.minByOrNull {
-                                abs(left + (frame.primary.markers[it.date.toString()]?.x ?: 0f) * width - x)
+                                 abs(left + (frame.primary.markers[it.date.toString()]?.x
+                                     ?: (java.time.temporal.ChronoUnit.DAYS.between(points.first().date, it.date).toFloat() /
+                                         (points.size - 1).coerceAtLeast(1))) * width - x)
                             }?.date
                         }
                         val down = awaitFirstDown(requireUnconsumed = true)
@@ -231,7 +277,7 @@ internal fun CalorieComparison(
         ) {
             val frame = motion.frame
             val left = 64.dp.toPx()
-            val right = (16 + 48 * frame.overlayAlpha).dp.toPx()
+            val right = (16 + 48 * frame.overlayAlpha + if (showProteinAxis) 56 else 0).dp.toPx()
             val plotWidth = (size.width - left - right).coerceAtLeast(1f)
             val top = 12.dp.toPx()
             val plotHeight = (size.height - top - 24.dp.toPx()).coerceAtLeast(1f)
@@ -244,20 +290,28 @@ internal fun CalorieComparison(
             for (tick in 0..4) {
                 val py = top + plotHeight * (1f - tick / 4f)
                 drawLine(colors.outline.copy(alpha = 0.6f), Offset(left - 8.dp.toPx(), py), Offset(left + plotWidth + 8.dp.toPx(), py), 1.dp.toPx())
-                val label = measurer.measure("%.0f".format(frame.min + (frame.max - frame.min) * tick / 4), axisStyle)
+                val label = measurer.measure("%.0f".format(frame.min + (frame.max - frame.min) * tick / 4) +
+                    if (tick == 4) (if (proteinOnly) " g" else " kcal") else "",
+                    axisStyle.copy(color = primaryColor))
                 drawText(label, topLeft = Offset(left - label.size.width - 6.dp.toPx(), py - label.size.height / 2f))
+                if (showProteinAxis) {
+                    val protein = proteinMotion.frame
+                    val label = measurer.measure("%.0f".format(protein.min + (protein.max - protein.min) * tick / 4) +
+                        if (tick == 4) " g" else "", axisStyle.copy(color = NutritionProteinColor))
+                    drawText(label, topLeft = Offset(left + plotWidth + 8.dp.toPx(), py - label.size.height / 2f))
+                }
                 if (frame.overlayAlpha > 0f) {
                     val weightLabel = measurer.measure("%.1f".format(frame.secondaryMin +
                         (frame.secondaryMax - frame.secondaryMin) * tick / 4) +
                         if (tick == 4) (if (state.displayInKg) " kg" else " lbs") else "",
                         axisStyle.copy(color = WeightColor))
-                    drawText(weightLabel, topLeft = Offset(left + plotWidth + 14.dp.toPx(), py - weightLabel.size.height / 2f),
+                    drawText(weightLabel, topLeft = Offset(left + plotWidth + (14 + if (showProteinAxis) 56 else 0).dp.toPx(), py - weightLabel.size.height / 2f),
                         alpha = frame.overlayAlpha)
                 }
             }
 
-            // Daily target line (dotted red)
-            dailyTarget?.takeIf { showCalorieGoal }?.let { target ->
+            // The target uses the same nutrient and units as the active graph.
+            dailyTarget?.takeIf { showCalorieGoal && hasNutrition }?.let { target ->
                 val targetY = y(target.toDouble(), frame.min, frame.max)
                 if (targetY in top..(top + plotHeight)) {
                 val dashPath = Path().apply {
@@ -266,15 +320,27 @@ internal fun CalorieComparison(
                 }
                 drawPath(
                     dashPath,
-                    TargetLineColor,
+                    primaryColor,
                     style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
                 )
                 }
+            }
+            if (showProteinAxis && showCalorieGoal) proteinTarget?.let {
+                val protein = proteinMotion.frame
+                val py = y(it, protein.min, protein.max)
+                if (py in top..(top + plotHeight)) drawLine(NutritionProteinColor,
+                    Offset(left, py), Offset(left + plotWidth, py), 1.5.dp.toPx(),
+                    pathEffect = TooltipDashEffect)
             }
 
             clipRect(left - 3.dp.toPx(), top - 3.dp.toPx(), left + plotWidth + 3.dp.toPx(), top + plotHeight + 3.dp.toPx()) {
                 drawChartSeries(frame.primary, frame.min, frame.max, left, top, plotWidth, plotHeight,
                     primaryColor, tooltipBackground)
+                if (showProteinAxis) {
+                    val protein = proteinMotion.frame
+                    drawChartSeries(protein.primary, protein.min, protein.max, left, top, plotWidth, plotHeight,
+                        NutritionProteinColor, tooltipBackground, dashed = true)
+                }
                 drawChartSeries(frame.secondary, frame.secondaryMin, frame.secondaryMax, left, top, plotWidth, plotHeight,
                     WeightColor, tooltipBackground, frame.overlayAlpha, dashed = true)
                 if (!motion.animating) {
@@ -309,7 +375,7 @@ internal fun CalorieComparison(
             points.getOrNull(selected)?.let { point ->
                 val px = x(selected)
                 val primary = frame.primary.markers[point.date.toString()]
-                val py = y(primary?.value ?: point.calories, frame.min, frame.max)
+                val py = y(primary?.value ?: nutritionValues[selected], frame.min, frame.max)
 
                 // Dashed vertical guide line
                 drawLine(
@@ -321,8 +387,17 @@ internal fun CalorieComparison(
                 )
                 // Highlight circles
                 if (!motion.animating && py in top..(top + plotHeight)) {
-                    drawCircle(color = CalorieColor, radius = 6.5f, center = Offset(px, py))
+                    if (hasNutrition) drawCircle(color = primaryColor, radius = 6.5f, center = Offset(px, py))
                     drawCircle(color = Color.White, radius = 3f, center = Offset(px, py))
+                }
+                if (showProteinAxis && !proteinMotion.animating) {
+                    val protein = proteinMotion.frame
+                    val proteinY = y(protein.primary.markers[point.date.toString()]?.value ?: point.protein,
+                        protein.min, protein.max)
+                    if (proteinY in top..(top + plotHeight)) {
+                        drawCircle(NutritionProteinColor, 6.5f, Offset(px, proteinY))
+                        drawCircle(Color.White, 3f, Offset(px, proteinY))
+                    }
                 }
                 // Weight overlay point if applicable
                 if (!motion.animating && showWeightAxis && weights[selected] != null) {
@@ -335,7 +410,10 @@ internal fun CalorieComparison(
                 }
 
                 val text = buildString {
-                    append("${point.date.format(TooltipDateFormatter)}\n${formatCalorieNumber(point.calories)} kcal · ${formatCalorieNumber(point.protein)} g protein")
+                    append("${point.date.format(TooltipDateFormatter)}\n")
+                    if (graphCalories) append("${formatCalorieNumber(point.calories)} kcal")
+                    if (showProteinAxis) append(" · ")
+                    if (graphProtein) append("${formatCalorieNumber(point.protein)} g protein")
                     if (showWeightAxis && weights[selected] != null) {
                         append("\n${formatCalorieNumber(weights[selected]!!)} ${if (state.displayInKg) "kg" else "lbs"} · ${point.weightDate}")
                     }
@@ -363,6 +441,18 @@ internal fun CalorieComparison(
         },
         footer = {
             Column {
+                if (!hasNutrition) Text("Select calories or protein in Nutrition settings.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (showProteinAxis) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Calories · kcal", color = CalorieColor, style = MaterialTheme.typography.labelSmall)
+                        Text("Protein · g (dashed)", color = NutritionProteinColor, style = MaterialTheme.typography.labelSmall)
+                    }
+                    val r = correlation(points.map { it.calories to it.protein })
+                    Text(if (r == null) "Calories / protein: not enough variation"
+                        else "Calories / protein correlation: ${"%.2f".format(r)}",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
                 if (overlay && !showWeightAxis) Text("No weight history to overlay", style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
                 Row(
@@ -385,7 +475,7 @@ internal fun CalorieComparison(
     )
     if (explanation) {
         AlertDialog(onDismissRequest = { explanation = false }, title = { Text("Overlay weight") },
-            text = { Text("Show weight on this calorie chart using a separate scale on the right. Missing weight readings use the same estimates as the Weight tab. Tap Weight again to set a lag from −3 to +3 days. Negative lag uses earlier weight dates; positive lag uses later dates.") },
+            text = { Text("Show weight on this nutrition chart using a separate blue scale on the right. Missing weight readings use the same estimates as the Weight tab. Tap Weight again to set a lag from −3 to +3 days. Negative lag uses earlier weight dates; positive lag uses later dates.") },
             confirmButton = { Button(onClick = { overlay = true; explanation = false }) { Text("Enable") } },
             dismissButton = { TextButton(onClick = { explanation = false }) { Text("Cancel") } })
     }
@@ -393,17 +483,23 @@ internal fun CalorieComparison(
         val preview = remember(history.entries, state.entries, end, weeks, draftLag) {
             CalorieGraphCalculator.build(history.entries, state.entries, end, weeks, draftLag)
         }
-        val pairs = preview.mapNotNull { p -> p.weightLbs?.let { p.calories to it } }
-        val r = correlation(pairs)
+        val caloriePairs = preview.mapNotNull { p -> p.weightLbs?.let { p.calories to it } }
+        val proteinPairs = preview.mapNotNull { p -> p.weightLbs?.let { p.protein to it } }
         AlertDialog(onDismissRequest = { settings = false }, title = { Text("Weight comparison") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Lag: ${if (draftLag > 0) "+" else ""}$draftLag days", fontFamily = MonospaceFamily)
                     Slider(value = draftLag.toFloat(), onValueChange = { draftLag = it.roundToInt().coerceIn(-3, 3) },
                         valueRange = -3f..3f, steps = 5)
-                    Text(if (r == null) "Not enough variation/data · ${pairs.size} pairs"
-                        else "Correlation ${"%.2f".format(r)} · ${pairs.size} pairs",
-                        style = MaterialTheme.typography.bodySmall)
+                     listOfNotNull(
+                         caloriePairs.takeIf { graphCalories }?.let { "Calories / weight" to it },
+                         proteinPairs.takeIf { graphProtein }?.let { "Protein / weight" to it }
+                     ).forEach { (label, pairs) ->
+                         val r = correlation(pairs)
+                         Text(if (r == null) "$label: not enough variation/data · ${pairs.size} pairs"
+                             else "$label: ${"%.2f".format(r)} · ${pairs.size} pairs",
+                             style = MaterialTheme.typography.bodySmall)
+                     }
                     TextButton(onClick = { overlay = false; settings = false }) { Text("Disable weight") }
                 }
             },
