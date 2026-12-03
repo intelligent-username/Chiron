@@ -83,6 +83,7 @@ fun BodyweightHistoryList(
     // Inline row editing state
     var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editWeightText by rememberSaveable { mutableStateOf("") }
+    var editDraftInKg by rememberSaveable { mutableStateOf(localInKg) }
     var editDateIso by rememberSaveable { mutableStateOf("") }
     var editHour by rememberSaveable { mutableIntStateOf(12) }
     var editMinute by rememberSaveable { mutableIntStateOf(0) }
@@ -92,6 +93,16 @@ fun BodyweightHistoryList(
     var showDeleteRangeDialog by remember { mutableStateOf(false) }
 
     val unit = if (localInKg) "kg" else "lbs"
+
+    LaunchedEffect(localInKg) {
+        if (editingId != null && editDraftInKg != localInKg) {
+            if (editWeightText.isBlank()) editDraftInKg = localInKg
+            else convertWeightDraft(editWeightText, localInKg)?.let {
+                editWeightText = it
+                editDraftInKg = localInKg
+            }
+        }
+    }
 
     val safePageSize = pageSize.coerceIn(5, 50)
     val totalPages = max(1, (entries.size + safePageSize - 1) / safePageSize)
@@ -160,6 +171,7 @@ fun BodyweightHistoryList(
                                 value = editWeightText,
                                 onValueChange = {
                                     editWeightText = it
+                                    editDraftInKg = localInKg
                                     editError = null
                                 },
                                 label = { Text("Weight ($unit)") },
@@ -289,6 +301,10 @@ fun BodyweightHistoryList(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Button(
                                     onClick = {
+                                        if (editDraftInKg != localInKg) {
+                                            editError = "Edit the weight to use the selected unit."
+                                            return@Button
+                                        }
                                         val parsed = editWeightText.trim().toDoubleOrNull()
                                         if (parsed == null || !parsed.isFinite()) {
                                             editError = "Enter a valid number"
@@ -350,6 +366,7 @@ fun BodyweightHistoryList(
                                 val zdt = Instant.ofEpochMilli(entry.timestampUtc).atZone(zone)
                                 editingId = entry.id
                                 editWeightText = UnitConversion.formatNumber(display)
+                                editDraftInKg = localInKg
                                 editDateIso = zdt.toLocalDate().toString()
                                 editHour = zdt.hour
                                 editMinute = zdt.minute

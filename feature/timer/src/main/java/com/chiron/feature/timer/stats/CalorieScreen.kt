@@ -235,8 +235,8 @@ fun CalorieScreen(
                 key("nutrition-summary") {
                     val dailyEntries = history.entries.filter { it.date == date }
                     val dailyTarget = target
-                    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
-                        BoxWithConstraints(Modifier.weight(1f)) {
+                    Box(Modifier.fillMaxWidth()) {
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, top = 32.dp, end = 8.dp, bottom = 8.dp)) {
                             val calorieTotal: @Composable () -> Unit = {
                                 NutritionTotal("Calories (kcal)", dailyEntries.sumOf { it.calories }, dailyTarget?.calories, "kcal", true)
                             }
@@ -255,9 +255,9 @@ fun CalorieScreen(
                                 }
                             }
                         }
-                          IconButton(onClick = { showMenu = true },
-                              modifier = Modifier.heightIn(min = 48.dp).offset(x = 4.dp, y = (-4).dp)) {
-                              Icon(Icons.Default.Settings, "Calorie settings", Modifier.size(18.dp))
+                          IconButton(onClick = { showMenu = true }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
+                              Icon(Icons.Default.Settings, "Calorie settings",
+                                  Modifier.size(18.dp).offset(x = 10.dp, y = (-10).dp))
                          }
                     }
                 }
@@ -452,7 +452,7 @@ fun CalorieScreen(
         )
     }
     manageFoodsToken?.let { expected ->
-        ManageFoodsDialog(history, expected, onSaveFoodEditor, onDismiss = { manageFoodsToken = null })
+        ManageFoodsDialog(history, expected, token, onSaveFoodEditor, onDismiss = { manageFoodsToken = null })
     }
     if (editorSession != null) {
         Dialog(onDismissRequest = {
@@ -653,7 +653,7 @@ private fun NutritionTotal(
         )
         if (goal != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedValueText(currentText, currentColor, valueStyle)
+                OutlinedValueText(currentText, currentColor, valueStyle, modifier = Modifier.weight(1f))
                 OutlinedValueText(
                     "/",
                     slashColor,

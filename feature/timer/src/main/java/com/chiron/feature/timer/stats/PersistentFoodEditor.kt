@@ -240,11 +240,13 @@ private fun ConflictReview(session: FoodEditorSession, history: CalorieHistory, 
 private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolean,
     history: List<CalorieEntry>, onChange: (FoodDraft) -> Unit) {
     var showSuggestions by remember { mutableStateOf(false) }
+    var suggestionLimit by remember { mutableIntStateOf(10) }
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(row.name, {
             onChange(row.copy(name = capitalizeFoodName(it), foodId = if (includeServings) null else row.foodId))
             showSuggestions = true
+            suggestionLimit = 10
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth())
@@ -252,7 +254,7 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                 shape = MaterialTheme.shapes.small, modifier = Modifier.fillMaxWidth()) {
                 Column {
-                    suggestions.take(3).forEach { food ->
+                    suggestions.take(suggestionLimit).forEach { food ->
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
                             showSuggestions = false
                             onChange(row.copy(name = food.name, description = food.description,
@@ -261,13 +263,20 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
                         }) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(food.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${food.caloriesPerServing} kcal · ${food.proteinPerServing} g protein",
+                                Text("${food.caloriesPerServing} kcal · ${food.proteinPerServing} g protein per serving",
                                     style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (food.description.isNotBlank()) Text(food.description,
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
+                    if (suggestions.size > suggestionLimit) TextButton(onClick = {
+                        suggestionLimit += 10
+                    }) { Text("Show more") }
                     TextButton(onClick = { showSuggestions = false }) {
                         Text("Hide suggestions")
                     }

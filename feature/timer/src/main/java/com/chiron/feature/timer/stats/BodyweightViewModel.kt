@@ -202,7 +202,7 @@ class BodyweightViewModel(
         _uiState.update { state ->
             val clamped = count.coerceIn(1, state.maxWeekCount.coerceAtLeast(1))
             if (clamped == state.weekCount) return@update state
-            val updated = state.copy(weekCount = clamped, isAtCurrentWeek = true)
+            val updated = state.copy(weekCount = clamped)
             withWindow(updated, windowFor(updated))
         }
     }

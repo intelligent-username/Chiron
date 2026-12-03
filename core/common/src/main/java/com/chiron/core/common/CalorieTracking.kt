@@ -91,21 +91,41 @@ data class CalorieRecoverySnapshot(val id: String, val origin: String, val origi
     }
 }
 
-fun foodSuggestions(history: List<CalorieEntry>, query: String): List<CalorieEntry> {
-    val normalizedQuery = foodNameKey(query)
-    if (normalizedQuery.isEmpty()) return emptyList()
+fun rankFoodSearch(foods: List<CalorieEntry>, query: String): List<CalorieEntry> {
+    val key = foodNameKey(query)
+    if (key.isEmpty()) return foods
+    val queryGrams = key.windowed(2).toSet()
+    return foods.mapNotNull { food ->
+        val name = foodNameKey(food.name)
+        if (name.isEmpty()) return@mapNotNull null
+        val priority = when {
+            name == key -> 3
+            name.startsWith(key) -> 2
+            name.contains(key) -> 1
+            else -> 0
+        }
+        val nameGrams = name.windowed(2).toSet()
+        val overlap = queryGrams.intersect(nameGrams).size
+        val union = queryGrams.size + nameGrams.size - overlap
+        val similarity = if (union == 0) 0.0 else overlap.toDouble() / union
+        if (priority == 0 && (key.length < 3 || similarity < 0.2)) null
+        else Triple(food, priority, similarity)
+    }.sortedWith(compareByDescending<Triple<CalorieEntry, Int, Double>> { it.second }
+        .thenByDescending { it.third }.thenBy { foodNameKey(it.first.name) }
+        .thenBy { it.first.foodId })
+        .map { it.first }
+}
 
-    return history.asSequence()
+fun foodSuggestions(history: List<CalorieEntry>, query: String): List<CalorieEntry> {
+    if (foodNameKey(query).isEmpty()) return emptyList()
+    val variants = history.asSequence()
         .filter { foodNameKey(it.name).isNotEmpty() }
         .groupBy { listOf(foodNameKey(it.name), it.foodId, it.description,
             it.caloriesPerServing, it.proteinPerServing) }
-        .asSequence()
-        .filter { (_, entries) -> foodNameKey(entries.first().name).contains(normalizedQuery) }
-        .sortedBy { (_, entries) -> foodNameKey(entries.first().name) }
-        .map { (_, entries) ->
+        .values.map { entries ->
             entries.maxWithOrNull(compareBy<CalorieEntry> { it.date }.thenBy { it.id })!!
         }
-        .toList()
+    return rankFoodSearch(variants, query)
 }
 
 data class CalorieTarget(val date: LocalDate, val calories: Double?, val protein: Double?) {

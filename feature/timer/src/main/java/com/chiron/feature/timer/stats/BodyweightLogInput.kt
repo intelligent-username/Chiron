@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +49,15 @@ import com.chiron.core.ui.theme.ThinOutline
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+internal fun convertWeightDraft(text: String, toKg: Boolean): String? {
+    val value = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    val converted = if (toKg) UnitConversion.lbsToKg(value) else UnitConversion.kgToLbs(value)
+    if (!converted.isFinite()) return null
+    return BigDecimal.valueOf(converted).setScale(6, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+}
 
 internal fun showStatsDatePicker(context: Context, selectedDate: LocalDate, onDateSelected: (LocalDate) -> Unit) {
     val initial = selectedDate.coerceAtMost(LocalDate.now())
@@ -72,6 +82,7 @@ fun BodyweightLogInput(
 ) {
     val context = LocalContext.current
     var text by rememberSaveable { mutableStateOf("") }
+    var draftInKg by rememberSaveable { mutableStateOf(localInKg) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
     var lastSubmitMs by rememberSaveable { mutableStateOf(0L) }
     var customDateIso by rememberSaveable { mutableStateOf<String?>(null) }
@@ -85,6 +96,16 @@ fun BodyweightLogInput(
     val dateLabel = if (isToday) "Today"
         else selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
 
+    LaunchedEffect(localInKg) {
+        if (draftInKg != localInKg) {
+            if (text.isBlank()) draftInKg = localInKg
+            else convertWeightDraft(text, localInKg)?.let {
+                text = it
+                draftInKg = localInKg
+            }
+        }
+    }
+
     fun showDatePicker() {
         showStatsDatePicker(context, selectedDate) { picked ->
             customDateIso = if (picked == LocalDate.now()) null else picked.toString()
@@ -94,6 +115,10 @@ fun BodyweightLogInput(
     fun submit() {
         val now = System.currentTimeMillis()
         if (now - lastSubmitMs < 500L) return
+        if (draftInKg != localInKg) {
+            localError = "Edit the weight to use the selected unit."
+            return
+        }
         val parsed = text.trim().toDoubleOrNull()
         if (parsed == null || !parsed.isFinite()) {
             localError = "Enter a valid number"
@@ -182,7 +207,7 @@ fun BodyweightLogInput(
             ) {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { text = it; draftInKg = localInKg; localError = null },
                     label = { Text("Weight ($unit)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),

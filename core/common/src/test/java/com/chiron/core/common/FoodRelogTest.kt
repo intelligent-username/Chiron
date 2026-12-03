@@ -13,6 +13,21 @@ class FoodRelogTest {
         description = "Saved food", foodId = "oats")
 
     @Test
+    fun foodSearchRanksDirectMatchesBeforeSimilarNames() {
+        val foods = listOf(
+            food.copy(id = "typo", name = "Oates", foodId = "typo"),
+            food.copy(id = "contains", name = "Goats Milk", foodId = "contains"),
+            food.copy(id = "prefix", name = "Oats Bowl", foodId = "prefix"),
+            food.copy(id = "unrelated", name = "Rice", foodId = "unrelated"),
+            food
+        )
+        assertEquals(listOf("Oats", "Oats Bowl", "Goats Milk", "Oates"),
+            foodSuggestions(foods, "oats").map { it.name })
+        assertEquals(foods, rankFoodSearch(foods, ""))
+        assertEquals(emptyList<CalorieEntry>(), foodSuggestions(foods, ""))
+    }
+
+    @Test
     fun relogAddsServingsAndPreservesExistingEntry() {
         val history = CalorieHistory(listOf(food))
         val incoming = food.copy(id = "new-log", servings = 3.0)
