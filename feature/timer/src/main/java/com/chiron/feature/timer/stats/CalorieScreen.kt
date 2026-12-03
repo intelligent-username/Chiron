@@ -3,6 +3,7 @@ package com.chiron.feature.timer
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,9 +55,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +93,7 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.launch
 import com.chiron.core.ui.theme.MonospaceFamily
 
 private val CalorieDateSaver = Saver<LocalDate, Long>(
@@ -123,7 +128,7 @@ fun CalorieScreen(
         mutableStateOf(graphPreferences.getBoolean("graph_calories", !graphProtein))
     }
     var date by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(today) }
-    var weeks by rememberSaveable { mutableStateOf(2) }
+    var weeks by rememberSaveable { mutableStateOf(1) }
     var graphEnd by rememberSaveable(stateSaver = CalorieDateSaver) { mutableStateOf(today) }
     var graphStartEpochDay by rememberSaveable { mutableStateOf<Long?>(null) }
     var lastObservedDay by rememberSaveable { mutableStateOf(today.toEpochDay()) }
@@ -135,6 +140,9 @@ fun CalorieScreen(
     }
     var editorSession by rememberFoodEditorState()
     var editorGeneration by remember { mutableIntStateOf(0) }
+    val editorScroll = rememberSaveable(editorGeneration, saver = ScrollState.Saver) { ScrollState(0) }
+    val editorScope = rememberCoroutineScope()
+    var editorScrollBeforeDetails by remember(editorGeneration) { mutableIntStateOf(0) }
     var editorHasImmediateMessage by remember { mutableStateOf(false) }
     var editorSaving by remember { mutableStateOf(false) }
     var showTargets by rememberSaveable { mutableStateOf(false) }
@@ -144,6 +152,7 @@ fun CalorieScreen(
     var targetToken by rememberSaveable { mutableStateOf<String?>(null) }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
     var showMenu by rememberSaveable { mutableStateOf(false) }
+    var manageFoodsToken by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDayDeletion by remember { mutableStateOf<PendingCalorieDayDeletion?>(null) }
     var deletionMessage by remember { mutableStateOf<String?>(null) }
     val token = storageState?.takeIf { it.error == null && !it.needsUpgrade && it.history != null }?.token
@@ -183,7 +192,16 @@ fun CalorieScreen(
                     }
                 },
                 onSavingChange = { if (editorTicket == editorGeneration) editorSaving = it },
-                onImmediateMessage = { editorHasImmediateMessage = true })
+                onImmediateMessage = { editorHasImmediateMessage = true },
+                onDetailsOpened = { editorScrollBeforeDetails = editorScroll.value },
+                onDetailsClosed = {
+                    val offset = editorScrollBeforeDetails
+                    editorScope.launch {
+                        withFrameNanos { }
+                        withFrameNanos { }
+                        if (editorTicket == editorGeneration && editorSession != null) editorScroll.scrollTo(offset)
+                    }
+                })
         }
     }
     LazyColumn(
@@ -237,8 +255,9 @@ fun CalorieScreen(
                                 }
                             }
                         }
-                         IconButton(onClick = { showMenu = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                             Icon(Icons.Default.Settings, "Calorie settings")
+                          IconButton(onClick = { showMenu = true },
+                              modifier = Modifier.heightIn(min = 48.dp).offset(x = 4.dp, y = (-4).dp)) {
+                              Icon(Icons.Default.Settings, "Calorie settings", Modifier.size(18.dp))
                          }
                     }
                 }
@@ -395,6 +414,13 @@ fun CalorieScreen(
                     Surface(shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)) {
                         Column {
+                            NutritionSettingsAction("Manage foods", "View, rename, or merge saved foods.",
+                                enabled = token != null && editorSession == null) {
+                                showMenu = false
+                                manageFoodsToken = token
+                            }
+                            HorizontalDivider(Modifier.padding(horizontal = 12.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant)
                             NutritionSettingsAction("Daily targets", "Set calorie and protein goals.",
                                 enabled = token != null) {
                                 showMenu = false
@@ -425,6 +451,9 @@ fun CalorieScreen(
             confirmButton = { TextButton(onClick = { showMenu = false }) { Text("Done") } }
         )
     }
+    manageFoodsToken?.let { expected ->
+        ManageFoodsDialog(history, expected, onSaveFoodEditor, onDismiss = { manageFoodsToken = null })
+    }
     if (editorSession != null) {
         Dialog(onDismissRequest = {
             if (!editorSaving) {
@@ -440,7 +469,7 @@ fun CalorieScreen(
             ) {
                 Box(
                     Modifier.heightIn(max = 560.dp)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(editorScroll)
                         .padding(16.dp)
                 ) {
                     editor()

@@ -11,6 +11,37 @@ class CalorieFoodOperationsTest {
     private val second = first.copy(id = "b", date = date.plusDays(1), servings = 2.0)
 
     @Test
+    fun managementMergesConflictingFoodsWithoutDeletingLogs() {
+        val replacement = first.copy(id = "c", foodId = "other", caloriesPerServing = 90.0,
+            proteinPerServing = 8.0, description = "Different version")
+        val history = CalorieHistory(listOf(first, second, replacement))
+        val result = applyCalorieEditorSave(history, CalorieEditorSave(emptyList(),
+            management = CalorieFoodManagement("food", targetFoodId = "other")))
+        assertEquals(3, result.entries.size)
+        assertEquals(replacement, result.entries.last())
+        assertEquals(first.copy(foodId = "other", caloriesPerServing = 90.0,
+            proteinPerServing = 8.0, description = "Different version"), result.entries[0])
+        assertEquals(second.date, result.entries[1].date)
+        assertEquals(second.servings, result.entries[1].servings, 0.0)
+    }
+
+    @Test
+    fun managementRenamesAllLinkedLogsAndRejectsExistingNames() {
+        val other = first.copy(id = "c", name = "Rice", foodId = "rice")
+        val history = CalorieHistory(listOf(first, second, other))
+        fun rename(name: String) = applyCalorieEditorSave(history, CalorieEditorSave(emptyList(),
+            management = CalorieFoodManagement("food", newName = name)))
+        val result = rename("Rolled Oats")
+        assertEquals(listOf("Rolled Oats", "Rolled Oats", "Rice"), result.entries.map { it.name })
+        assertThrows(IllegalArgumentException::class.java) { rename("rice") }
+        assertThrows(IllegalArgumentException::class.java) { rename(" ") }
+        assertThrows(IllegalArgumentException::class.java) {
+            applyCalorieEditorSave(history, CalorieEditorSave(emptyList(),
+                management = CalorieFoodManagement("food", targetFoodId = "missing")))
+        }
+    }
+
+    @Test
     fun normalizationKeepsRawAndVariants() {
         val rows = listOf(first.copy(foodId = null, servings = 1.2),
             second.copy(name = " O\u00a0ATS ", foodId = null),

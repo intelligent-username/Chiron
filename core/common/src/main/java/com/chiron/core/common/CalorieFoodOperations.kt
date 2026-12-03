@@ -7,12 +7,15 @@ enum class FoodEditMode { CreateNew, OverwriteExisting }
 
 data class CalorieFoodEdit(val entryId: String, val mode: FoodEditMode, val expectedFoodId: String?)
 
+data class CalorieFoodManagement(val sourceFoodId: String, val targetFoodId: String? = null, val newName: String? = null)
+
 data class CalorieEditorSave(
     val entries: List<CalorieEntry>,
     val originalIds: Set<String>? = null,
     val foodEdits: List<CalorieFoodEdit> = emptyList(),
     val expectedEntries: List<CalorieEntry>? = null,
-    val expectedStorageToken: String? = null
+    val expectedStorageToken: String? = null,
+    val management: CalorieFoodManagement? = null
 )
 
 private fun stableId(vararg parts: String): String {
@@ -142,6 +145,26 @@ private fun applyOverwrites(history: CalorieHistory, request: CalorieEditorSave)
 }
 
 fun applyCalorieEditorSave(history: CalorieHistory, request: CalorieEditorSave): CalorieHistory {
+    request.management?.let { action ->
+        validateHistory(history)
+        require(request.entries.isEmpty() && request.originalIds == null && request.foodEdits.isEmpty())
+        val source = history.entries.filter { it.foodId == action.sourceFoodId }
+        require(source.isNotEmpty()) { "Food no longer exists; reopen the food list." }
+        val targetId = action.targetFoodId
+        val updated = if (targetId != null) {
+            require(targetId != action.sourceFoodId && action.newName == null)
+            val target = history.entries.lastOrNull { it.foodId == targetId }
+                ?: throw IllegalArgumentException("Replacement food no longer exists.")
+            history.entries.map { if (it.foodId == action.sourceFoodId) copyDetails(it, target, targetId) else it }
+        } else {
+            val name = action.newName?.trim().orEmpty()
+            require(foodNameKey(name).isNotEmpty()) { "Enter a food name." }
+            val replacement = source.first().copy(name = name)
+            requireAvailableName(replacement, history.entries, action.sourceFoodId)
+            history.entries.map { if (it.foodId == action.sourceFoodId) it.copy(name = name) else it }
+        }
+        return history.copy(entries = updated).also(::validateHistory)
+    }
     validateRequest(history, request)
     val current = history.entries.associateBy { it.id }
     val edits = request.foodEdits.associateBy { it.entryId }

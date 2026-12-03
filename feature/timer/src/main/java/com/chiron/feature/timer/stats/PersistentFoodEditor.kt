@@ -15,6 +15,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chiron.core.common.*
 import java.time.LocalDate
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
 
@@ -24,6 +25,11 @@ internal data class FoodDraft(
     val servings: String = "1", val description: String = "",
     val foodId: String? = null, val detailsMode: FoodEditMode? = null
 )
+
+internal fun capitalizeFoodName(value: String): String =
+    Regex("(?<![\\p{L}\\p{N}])[\\p{L}]").replace(value) {
+        it.value.uppercase(Locale.getDefault())
+    }
 
 internal data class FoodEditorSession(
     val date: LocalDate, val rows: List<FoodDraft>, val originalIds: Set<String>? = null,
@@ -89,7 +95,8 @@ internal fun PersistentFoodEditor(
     session: FoodEditorSession, history: CalorieHistory,
     onSessionChange: (FoodEditorSession) -> Unit, onDismiss: () -> Unit,
     onSave: (CalorieEditorSave, (Result<Unit>) -> Unit) -> Unit,
-    onSavingChange: (Boolean) -> Unit, onImmediateMessage: () -> Unit = {}
+    onSavingChange: (Boolean) -> Unit, onImmediateMessage: () -> Unit = {},
+    onDetailsOpened: () -> Unit = {}, onDetailsClosed: () -> Unit = {}
 ) {
     var saving by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
@@ -98,6 +105,7 @@ internal fun PersistentFoodEditor(
     var stage by rememberSaveable { mutableStateOf("") }
     val sourceJson = rememberSaveable { history.toJson() }
     fun openDetails(row: FoodDraft) {
+        onDetailsOpened()
         detailValues = detailDrafts.chunked(8).firstOrNull { it.firstOrNull() == row.id } ?: packRow(row)
         stage = "edit"
     }
@@ -132,7 +140,10 @@ internal fun PersistentFoodEditor(
             }
         }
         TextButton(enabled = !saving, onClick = {
-            if (session.originalIds != null) { detailValues = packRow(FoodDraft()); stage = "add" }
+            if (session.originalIds != null) {
+                onDetailsOpened()
+                detailValues = packRow(FoodDraft()); stage = "add"
+            }
             else onSessionChange(session.copy(rows = session.rows + FoodDraft()))
         }) { Text("+ Add row") }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -167,11 +178,11 @@ internal fun PersistentFoodEditor(
                 if (session.rows.any { row -> row.id == it.id }) update(it)
                 else onSessionChange(session.copy(rows = session.rows + it))
                 detailDrafts = detailDrafts.chunked(8).filterNot { values -> values.firstOrNull() == it.id }.flatten()
-                detailValues = null; stage = ""
+                detailValues = null; stage = ""; onDetailsClosed()
             }, { discard ->
                 if (discard) detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == draft.id }.flatten()
                 else retainDetails(values)
-                detailValues = null; stage = ""
+                detailValues = null; stage = ""; onDetailsClosed()
             })
     }
 }
@@ -232,10 +243,10 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(row.name, {
-            onChange(row.copy(name = it, foodId = if (includeServings) null else row.foodId))
+            onChange(row.copy(name = capitalizeFoodName(it), foodId = if (includeServings) null else row.foodId))
             showSuggestions = true
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth())
         if (showSuggestions && enabled && suggestions.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -295,7 +306,8 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                 when (stage) {
                     "warning", "confirm" -> Text("This changes calories or protein per serving in all ${history.entries.count { it.foodId == row.foodId }} linked historical logs and can change their totals. Dates and servings stay unchanged.")
                     "choose" -> Text("Create a separate food or overwrite the existing food across history.")
-                    else -> FoodFields(row, true, false, emptyList(), onChange)
+                    else -> FoodFields(row, true, stage == "add",
+                        if (stage == "add") history.entries else emptyList(), onChange)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
