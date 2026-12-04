@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
@@ -40,7 +41,7 @@ internal fun formatFoodEditorDate(date: LocalDate, today: LocalDate): String {
 internal fun CalorieFoodCard(
     name: String, description: String, calories: String, protein: String, servings: String,
     canDecrease: Boolean, canIncrease: Boolean, enabled: Boolean,
-    onEdit: () -> Unit, onDecrease: () -> Unit, onIncrease: () -> Unit
+    onEdit: () -> Unit, onDecrease: () -> Unit, onIncrease: () -> Unit, onRemove: () -> Unit
 ) {
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
@@ -59,11 +60,11 @@ internal fun CalorieFoodCard(
             textMeasurer.measure(proteinText, macroStyle, softWrap = false).size.width
         ).toDp()
     } + 36.dp
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compact = maxWidth - 14.dp < minimumMacroWidth + 8.dp + servingsWidth
         Column(Modifier.fillMaxWidth().padding(top = 8.dp)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
-            .padding(start = 12.dp, end = 2.dp, top = 20.dp, bottom = 12.dp)) {
+            .padding(start = 12.dp, end = 2.dp, top = 20.dp, bottom = 2.dp)) {
             if (compact) {
                 FoodCardMacros(calorieText, proteinText, enabled, onEdit)
                 Column(Modifier.width(servingsWidth).align(Alignment.End),
@@ -81,9 +82,21 @@ internal fun CalorieFoodCard(
                         enabled, onDecrease, onIncrease)
                 }
             }
-            if (description.isNotBlank()) Text(description, modifier = Modifier.padding(end = 10.dp),
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    if (description.isNotBlank()) Text(description, modifier = Modifier.padding(end = 8.dp),
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = (MaterialTheme.typography.bodySmall.fontSize.value - 1f).sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f))
+                }
+                TextButton(onClick = onRemove, enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 10.dp)) {
+                    Text("Remove row", color = if (enabled) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {

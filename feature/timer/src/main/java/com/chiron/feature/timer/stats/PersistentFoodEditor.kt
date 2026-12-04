@@ -120,7 +120,8 @@ internal fun PersistentFoodEditor(
         Text(if (session.originalIds != null) formatFoodEditorDate(session.date, LocalDate.now())
             else "Log food · ${session.date}", style = MaterialTheme.typography.titleLarge)
         ConflictReview(session, history, !saving, ::openDetails)
-        session.rows.forEachIndexed { index, row ->
+        Column(verticalArrangement = Arrangement.spacedBy(if (session.originalIds != null) 12.dp else 8.dp)) {
+          session.rows.forEachIndexed { index, row ->
             key(row.id) {
                 if (session.originalIds != null) {
                     CalorieFoodCard(row.name, row.description, row.calories, row.protein,
@@ -128,24 +129,29 @@ internal fun PersistentFoodEditor(
                         canStep(row, -1), canStep(row, 1), !saving,
                         onEdit = { openDetails(row) },
                         onDecrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), -1).toLong().toString())) },
-                        onIncrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), 1).toLong().toString())) })
+                        onIncrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), 1).toLong().toString())) },
+                        onRemove = { onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id })) })
                 } else {
                     Text("Food ${index + 1}", style = MaterialTheme.typography.titleSmall)
                     FoodFields(row, !saving, true, history.entries, ::update)
+                    if (session.rows.size > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(enabled = !saving, onClick = {
+                            onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id }))
+                        }) { Text("Remove row", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
-                if (session.rows.size > 1 || session.originalIds != null) TextButton(
-                    enabled = !saving, onClick = {
-                        onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id }))
-                    }) { Text("Remove row") }
             }
+          }
         }
-        TextButton(enabled = !saving, onClick = {
-            if (session.originalIds != null) {
-                onDetailsOpened()
-                detailValues = packRow(FoodDraft()); stage = "add"
-            }
-            else onSessionChange(session.copy(rows = session.rows + FoodDraft()))
-        }) { Text("+ Add row") }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FilledTonalButton(enabled = !saving, onClick = {
+                if (session.originalIds != null) {
+                    onDetailsOpened()
+                    detailValues = packRow(FoodDraft()); stage = "add"
+                }
+                else onSessionChange(session.copy(rows = session.rows + FoodDraft()))
+            }) { Text("+ Add row") }
+        }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (session.storageToken == null) Text("Reopen this draft before saving.", color = MaterialTheme.colorScheme.error)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
