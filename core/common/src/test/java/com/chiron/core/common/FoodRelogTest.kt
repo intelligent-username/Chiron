@@ -31,7 +31,8 @@ class FoodRelogTest {
     fun relogAddsServingsAndPreservesExistingEntry() {
         val history = CalorieHistory(listOf(food))
         val incoming = food.copy(id = "new-log", servings = 3.0)
-        val updated = applyCalorieEditorSave(history, CalorieEditorSave(listOf(incoming)))
+        val updated = applyCalorieEditorSave(history, CalorieEditorSave(
+            listOf(incoming), expectedEntries = history.entries))
         assertEquals(listOf(food.copy(servings = 5.0)), updated.entries)
         assertEquals(1900.0, updated.entries.single().calories, 0.0)
         assertEquals(85.0, updated.entries.single().protein, 0.0)
@@ -42,8 +43,10 @@ class FoodRelogTest {
     fun onlySameDayIsIncrementedAndDifferentFoodsStaySeparate() {
         val yesterday = food.copy(id = "yesterday", date = date.minusDays(1), servings = 4.0)
         val other = food.copy(id = "other", name = "Rice", foodId = "rice")
-        val updated = applyCalorieEditorSave(CalorieHistory(listOf(food, yesterday, other)),
-            CalorieEditorSave(listOf(food.copy(id = "new-log", servings = 1.0))))
+        val history = CalorieHistory(listOf(food, yesterday, other))
+        val updated = applyCalorieEditorSave(history,
+            CalorieEditorSave(listOf(food.copy(id = "new-log", servings = 1.0)),
+                expectedEntries = history.entries))
         assertEquals(3, updated.entries.size)
         assertEquals(food.copy(servings = 3.0), updated.entries.first { it.id == food.id })
         assertEquals(yesterday, updated.entries.first { it.id == yesterday.id })
@@ -84,8 +87,9 @@ class FoodRelogTest {
     @Test
     fun previouslyLoggedFoodOnAnotherDayGetsANewEntry() {
         val incoming = food.copy(id = "next-day", date = date.plusDays(1), servings = 1.0)
-        val updated = applyCalorieEditorSave(CalorieHistory(listOf(food)),
-            CalorieEditorSave(listOf(incoming)))
+        val history = CalorieHistory(listOf(food))
+        val updated = applyCalorieEditorSave(history,
+            CalorieEditorSave(listOf(incoming), expectedEntries = history.entries))
         assertEquals(2, updated.entries.size)
         assertNotEquals(updated.entries[0].id, updated.entries[1].id)
         assertEquals(food, updated.entries.first())
@@ -96,13 +100,15 @@ class FoodRelogTest {
         val history = CalorieHistory(listOf(food))
         assertThrows(IllegalArgumentException::class.java) {
             applyCalorieEditorSave(history,
-                CalorieEditorSave(listOf(food.copy(id = "conflict", caloriesPerServing = 500.0))))
+                CalorieEditorSave(listOf(food.copy(id = "conflict", caloriesPerServing = 500.0)),
+                    expectedEntries = history.entries))
         }
         val large = food.copy(servings = 4_503_599_627_370_496.0)
         val largeHistory = CalorieHistory(listOf(large))
         assertThrows(IllegalArgumentException::class.java) {
             applyCalorieEditorSave(largeHistory,
-                CalorieEditorSave(listOf(large.copy(id = "too-many"))))
+                CalorieEditorSave(listOf(large.copy(id = "too-many", servings = 0.01)),
+                    expectedEntries = largeHistory.entries))
         }
         assertEquals(listOf(food), history.entries)
         assertEquals(listOf(large), largeHistory.entries)
@@ -114,7 +120,8 @@ class FoodRelogTest {
         val originalValues = mapOf(LEGACY_HISTORY_KEY to raw)
         val upgrade = planFoodTransition(originalValues, FoodCommand.Upgrade) as FoodTransition.Success
         val values = originalValues + upgrade.writes
-        val request = CalorieEditorSave(listOf(food.copy(id = "new-log", servings = 1.0)))
+        val request = CalorieEditorSave(listOf(food.copy(id = "new-log", servings = 1.0)),
+            expectedEntries = listOf(food))
         val saved = planFoodTransition(values, FoodCommand.Save(
             requireNotNull(upgrade.state.token), FoodWriteKind.Save,
             { applyCalorieEditorSave(it, request) }

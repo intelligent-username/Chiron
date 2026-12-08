@@ -85,7 +85,9 @@ data class CalorieTextPreview(
     val targets: List<CalorieTarget> = emptyList(),
     val showCalorieGoal: Boolean? = null,
     val recoverySnapshots: List<CalorieRecoverySnapshot> = emptyList(),
-    val sourceRaw: String? = null
+    val sourceRaw: String? = null,
+    val archivedFoodIds: Set<String> = emptySet(),
+    val archiveStatusExplicit: Boolean = false
 )
 
 object CalorieTextImporter {
@@ -98,7 +100,8 @@ object CalorieTextImporter {
             val showGoal = if (json.has("showCalorieGoal") && !json.isNull("showCalorieGoal")) {
                 json.getBoolean("showCalorieGoal")
             } else null
-            return CalorieTextPreview(history.entries, emptyList(), 0, history.targets, showGoal, history.recoverySnapshots, text)
+            return CalorieTextPreview(history.entries, emptyList(), 0, history.targets, showGoal,
+                history.recoverySnapshots, text, history.archivedFoodIds, history.archiveStatusExplicit)
         }
         val notebook = NutritionNotebookParser.parse(input, referenceYear)
         require(notebook.foods.isNotEmpty() || notebook.errors.isNotEmpty()) {

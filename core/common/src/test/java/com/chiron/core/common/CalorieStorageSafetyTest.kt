@@ -41,7 +41,7 @@ class CalorieStorageSafetyTest {
         val upgraded = upgrade(initial)
         assertEquals(raw, upgraded[LEGACY_HISTORY_KEY])
         assertEquals(initial, mapOf(LEGACY_HISTORY_KEY to raw, "unrelated" to "keep"))
-        assertEquals(2.0, inspectFoodState(upgraded).history!!.entries.single().servings, 0.0)
+        assertEquals(1.25, inspectFoodState(upgraded).history!!.entries.single().servings, 0.0)
         assertEquals(upgraded, upgrade(upgraded))
         assertEquals(raw, inspectFoodState(upgraded).revisions.single { it.isBaseline }.raw)
     }
@@ -51,7 +51,7 @@ class CalorieStorageSafetyTest {
         val original = revision(first, raw)
         val saved = save(first) { it.copy(targets = listOf(CalorieTarget(LocalDate.parse("2024-01-02"), 2000.0, null))) }
         val savedRaw = saved.getValue(LEGACY_HISTORY_KEY)
-        assertEquals(2.0, CalorieHistory.parse(savedRaw).entries.single().servings, 0.0)
+        assertEquals(1.25, CalorieHistory.parse(savedRaw).entries.single().servings, 0.0)
         assertFalse(JSONObject(savedRaw).has("recoverySnapshots"))
         val newer = revision(saved, savedRaw)
         val rolled = restore(saved, original)
@@ -235,11 +235,13 @@ class CalorieStorageSafetyTest {
         }
     }
 
-    @Test fun explicitSaveRejectsFractionalQuantitiesWithoutWrites() {
+    @Test fun editorSaveRejectsExcessPrecisionWithoutWrites() {
         val values = upgrade(initial)
         val before = values.toMap()
         val result = planFoodTransition(values, FoodCommand.Save(token(values), FoodWriteKind.Save, { history ->
-            history.copy(entries = history.entries.map { it.copy(servings = 1.25) })
+            val entry = history.entries.single()
+            applyCalorieEditorSave(history, CalorieEditorSave(
+                listOf(entry.copy(servings = 1.234)), setOf(entry.id)))
         }))
         assertTrue(result is FoodTransition.Blocked)
         assertEquals(before, values)

@@ -58,7 +58,13 @@ class CalorieSafetyCompatibilityTest {
             .put("calories", 1900).put("protein", JSONObject.NULL))
         val oldRaw = old.toString()
         val returned = first + (LEGACY_HISTORY_KEY to oldRaw)
+        val oldToken = token(returned)
         val reconciled = upgrade(returned)
+        assertNotEquals(oldToken, token(reconciled))
+        assertTrue(planFoodTransition(reconciled, FoodCommand.Save(oldToken, FoodWriteKind.Save, { it }))
+            is FoodTransition.Blocked)
+        assertTrue(planFoodTransition(reconciled, FoodCommand.Restore(oldToken,
+            inspectFoodState(reconciled).revisions.single { it.isBaseline }.id)) is FoodTransition.Blocked)
         assertEquals(oldRaw, reconciled[LEGACY_HISTORY_KEY])
         val history = inspectFoodState(reconciled).history!!
         assertEquals(setOf("a", "c"), history.entries.map { it.id }.toSet())
@@ -78,6 +84,103 @@ class CalorieSafetyCompatibilityTest {
             val entry = inspectFoodState(returned).history!!.entries.first { it.id == "a" }
             assertNotEquals("linked", entry.foodId)
         }
+    }
+
+    @Test fun legacyRewritePreservesArchivedIdentityAndRecovery() {
+        val original = JSONObject(raw).put("archivedFoodIds", JSONArray().put("linked").put("orphan"))
+        val first = upgrade(mapOf(LEGACY_HISTORY_KEY to original.toString()))
+        val old = oldWriter(original.toString())
+        old.getJSONArray("entries").getJSONObject(1).put("servings", 2)
+        val oldRaw = old.toString()
+        val returned = first + (LEGACY_HISTORY_KEY to oldRaw)
+        val reconciled = upgrade(returned)
+        assertEquals(setOf("linked", "orphan"),
+            CalorieHistory.parse(reconciled.getValue(LEGACY_HISTORY_KEY)).archivedFoodIds)
+        val history = inspectFoodState(reconciled).history!!
+        assertEquals(setOf("linked", "orphan"), history.archivedFoodIds)
+        assertEquals("linked", history.entries.first { it.id == "a" }.foodId)
+        assertEquals(2.0, history.entries.first { it.id == "b" }.servings, 0.0)
+        assertTrue(inspectFoodState(reconciled).revisions.any { it.raw == oldRaw })
+        assertEquals(history, projectFoodRecovery(parseFoodRecovery(exportFoodRecovery(reconciled))))
+        assertEquals(reconciled, upgrade(reconciled))
+    }
+
+    @Test fun ambiguousLegacyArchiveChangesBlockWithoutWrites() {
+        val original = JSONObject(raw).put("archivedFoodIds", JSONArray().put("linked"))
+        val first = upgrade(mapOf(LEGACY_HISTORY_KEY to original.toString()))
+        for (field in listOf("servings", "name")) {
+            val old = oldWriter(original.toString())
+            old.getJSONArray("entries").getJSONObject(0).put(field, if (field == "name") "Other" else 2)
+            val returned = first + (LEGACY_HISTORY_KEY to old.toString())
+            val before = returned.toMap()
+            assertTrue(planFoodTransition(returned, FoodCommand.Upgrade) is FoodTransition.Blocked)
+            assertEquals(before, returned)
+        }
+        val old = oldWriter(original.toString())
+        val duplicate = JSONObject(old.getJSONArray("entries").getJSONObject(0).toString()).put("id", "new")
+        old.getJSONArray("entries").put(duplicate)
+        val returned = first + (LEGACY_HISTORY_KEY to old.toString())
+        assertTrue(planFoodTransition(returned, FoodCommand.Upgrade) is FoodTransition.Blocked)
+        assertTrue(JSONObject(exportFoodRecovery(returned)).has("rawOnly"))
+    }
+
+    @Test fun legacyDeletionOfArchivedRowBlocksWithoutWrites() {
+        val original = JSONObject(raw).put("archivedFoodIds", JSONArray().put("linked"))
+        val first = upgrade(mapOf(LEGACY_HISTORY_KEY to original.toString()))
+        val old = oldWriter(original.toString())
+        old.getJSONArray("entries").remove(0)
+        val returned = first + (LEGACY_HISTORY_KEY to old.toString())
+        val before = returned.toMap()
+        assertTrue(planFoodTransition(returned, FoodCommand.Upgrade) is FoodTransition.Blocked)
+        assertEquals(before, returned)
+        assertNotNull(inspectFoodState(returned).token)
+    }
+
+    @Test fun restoringUnlinkedArchiveRevisionArchivesUnverifiableFoods() {
+        val original = JSONObject(raw).put("archivedFoodIds", JSONArray().put("linked"))
+        val first = upgrade(mapOf(LEGACY_HISTORY_KEY to original.toString()))
+        val unlinked = oldWriter(original.toString()).put("archivedFoodIds", JSONArray().put("linked"))
+        val values = upgrade(first + (LEGACY_HISTORY_KEY to unlinked.toString()))
+        val revision = inspectFoodState(values).revisions.single { it.isCurrent }.id
+        val restored = apply(values, FoodCommand.Restore(token(values), revision))
+        assertEquals("linked", inspectFoodState(restored).history!!.entries.first { it.id == "a" }.foodId)
+        assertEquals(setOf("linked"), inspectFoodState(restored).history!!.archivedFoodIds)
+        val saved = apply(restored, FoodCommand.Save(token(restored), FoodWriteKind.Save, { it }))
+        val recovered = apply(saved, FoodCommand.Restore(token(saved), revision))
+        val history = inspectFoodState(recovered).history!!
+        assertEquals(listOf("a", "b"), history.entries.map { it.id })
+        assertTrue(history.entries.filter { it.name.isNotBlank() }.all { it.foodId in history.archivedFoodIds })
+        assertTrue(inspectFoodState(recovered).revisions.any { it.id == revision })
+    }
+
+    @Test fun ambiguousLegacyHistoryAllowsIntentionalExplicitRevisionRecovery() {
+        val original = JSONObject(raw).put("archivedFoodIds", JSONArray().put("linked").put("orphan"))
+        val first = upgrade(mapOf(LEGACY_HISTORY_KEY to original.toString()))
+        val old = oldWriter(original.toString())
+        old.getJSONArray("entries").getJSONObject(0).put("servings", 2)
+        val oldRaw = old.toString()
+        val returned = first + (LEGACY_HISTORY_KEY to oldRaw)
+        val state = inspectFoodState(returned)
+        assertNotNull(state.error)
+        assertNull(state.history)
+        val revision = state.revisions.single { it.isBaseline }
+        assertTrue(revision.restorable)
+        assertTrue(state.revisions.single { it.isCurrent }.restorable)
+        val currentId = state.revisions.single { it.isCurrent }.id
+        val recoveredCurrent = apply(returned, FoodCommand.Restore(token(returned), currentId))
+        val recoveredHistory = inspectFoodState(recoveredCurrent).history!!
+        assertTrue(recoveredHistory.entries.filter { it.name.isNotBlank() }
+            .all { it.foodId in recoveredHistory.archivedFoodIds })
+        assertTrue(inspectFoodState(recoveredCurrent).revisions.any { it.raw == oldRaw })
+        assertTrue(planFoodTransition(returned, FoodCommand.Save(token(returned), FoodWriteKind.Save, { it })) is FoodTransition.Blocked)
+        assertTrue(planFoodTransition(returned, FoodCommand.Restore("stale", revision.id)) is FoodTransition.Blocked)
+        val restored = apply(returned, FoodCommand.Restore(token(returned), revision.id))
+        val recovered = inspectFoodState(restored)
+        assertNull(recovered.error)
+        assertEquals(setOf("linked", "orphan"), recovered.history!!.archivedFoodIds)
+        assertTrue(recovered.revisions.any { it.raw == oldRaw })
+        assertEquals(original.toString(), restored[LEGACY_HISTORY_KEY])
+        assertEquals(returned[LEGACY_HISTORY_KEY], oldRaw)
     }
 
     @Test fun oldBackupStripsSafetyMetadataWhileRowsRemainReadable() {

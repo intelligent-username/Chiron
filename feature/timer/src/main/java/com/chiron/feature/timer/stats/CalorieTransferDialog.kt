@@ -170,12 +170,14 @@ internal fun CalorieTransferDialog(
     }
     val busy = parsing || importing || fileBusy
     val token = storageState?.takeIf { it.error == null && !it.needsUpgrade && it.history != null }?.token
+    val recoveryAccessToken = storageState?.token
     fun importPreview(data: CalorieTextPreview, replace: Boolean) {
         val expected = previewToken ?: return
         if (importing || parsing || fileBusy || token == null) return
         importing = true
         message = null
-        onImport(FoodImport(CalorieHistory(data.entries, data.targets, data.recoverySnapshots), data.sourceRaw),
+        onImport(FoodImport(CalorieHistory(data.entries, data.targets, data.recoverySnapshots,
+            data.archivedFoodIds, data.archiveStatusExplicit), data.sourceRaw),
             replace, data.showCalorieGoal, expected) { result ->
             importing = false
             result.onSuccess { onDismiss() }.onFailure { message = it.message ?: "Could not import calories." }
@@ -187,7 +189,8 @@ internal fun CalorieTransferDialog(
         data.entries.count { it.id in existingById } + data.targets.count { it.date in existingTargetDates }
     } ?: 0
     val canImport = token != null && previewToken != null && !busy && preview?.let {
-        (it.entries.isNotEmpty() || it.targets.isNotEmpty() || it.recoverySnapshots.isNotEmpty() || it.showCalorieGoal != null) && it.errors.isEmpty()
+        (it.entries.isNotEmpty() || it.targets.isNotEmpty() || it.recoverySnapshots.isNotEmpty() ||
+            it.archivedFoodIds.isNotEmpty() || it.showCalorieGoal != null) && it.errors.isEmpty()
     } == true
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -207,9 +210,9 @@ internal fun CalorieTransferDialog(
                         Text("Normal exports are unavailable while calorie storage is loading or blocked. Recovery export remains available.",
                             color = MaterialTheme.colorScheme.error)
                     }
-                    Text("Upgrade never rewrites legacy fractions. This app displays rounded-up projections.")
-                    Text("Explicit saves, including targets and imports, may persist whole projections. Exact raw originals are archived.")
-                    Text("Rollback restores exact fractions. This app may display whole projections; older readers and raw exports see exact values.")
+                    Text("Legacy fractions are not automatically rounded during upgrade, saving, or recovery.")
+                    Text("Raw originals are archived for recovery. Restoring a revision preserves its historical fractions.")
+                    Text("Foods whose original identity or archive status cannot be verified are restored as archived. Review them in Manage foods.")
                     Text("An absent original restores equivalent empty history without deleting the key.")
                     Text("Older app backup re-exports may strip archives. Keep a standalone recovery document.")
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -259,7 +262,7 @@ internal fun CalorieTransferDialog(
                             label = { Text("Paste recovery JSON") }, modifier = Modifier.fillMaxWidth(),
                             minLines = 3, maxLines = 6)
                     }
-                    TextButton(enabled = token != null && recoveryText.isNotBlank() && !busy, onClick = {
+                    TextButton(enabled = recoveryAccessToken != null && recoveryText.isNotBlank() && !busy, onClick = {
                         try {
                             val bundle = parseFoodRecovery(recoveryText)
                             val values = buildMap {
@@ -272,13 +275,13 @@ internal fun CalorieTransferDialog(
                             require(inspected.error == null) { inspected.error ?: "Invalid recovery bundle" }
                             importedRevisions = inspected.revisions
                             importedBundle = recoveryText
-                            recoveryToken = token
+                            recoveryToken = recoveryAccessToken
                             previewRequired = false
                             message = null
                         } catch (e: Exception) { message = e.message ?: "Could not read recovery bundle." }
                     }) { Text("Preview bundle") }
                     TextButton(enabled = !busy, onClick = {
-                        importedRevisions = null; importedBundle = null; recoveryToken = token; previewRequired = false
+                        importedRevisions = null; importedBundle = null; recoveryToken = recoveryAccessToken; previewRequired = false
                     }) {
                         Text("Show local revisions")
                     }
@@ -315,10 +318,10 @@ internal fun CalorieTransferDialog(
                                 }
                             }
                         }
-                        TextButton(enabled = !busy && token != null && revision.restorable && !previewRequired, onClick = {
+                        TextButton(enabled = !busy && recoveryAccessToken != null && revision.restorable && !previewRequired, onClick = {
                             selected = revision
                             restoreError = null
-                            if (importedRevisions == null) recoveryToken = token
+                            if (importedRevisions == null) recoveryToken = recoveryAccessToken
                         }) { Text("Restore $label") }
                     }
                 } else if (exporting) {
@@ -329,7 +332,7 @@ internal fun CalorieTransferDialog(
                             .put("showCalorieGoal", showCalorieGoal).toString()
                     }
                     Text("${exportHistory.entries.size} entries", style = MaterialTheme.typography.titleMedium)
-                    Text("TXT saves daily totals. JSON saves every food row and the graph goal setting. Targets and the full recovery archive are not included; use Recovery for a full recovery file.",
+                    Text("TXT saves daily totals only. JSON saves food rows, archive status, and the graph goal setting. Targets and the full recovery archive are not included; use Recovery for a full recovery file.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(enabled = !busy, modifier = Modifier.weight(1f), onClick = {
@@ -472,11 +475,11 @@ internal fun CalorieTransferDialog(
             title = { Text("Restore selected revision?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("This replaces the active history. Current raw data is preserved. Exact fractions return, but display remains rounded. An absent original becomes equivalent empty history.")
+                    Text("This replaces the active history. Current raw data is preserved. Historical fractions are not automatically rounded. An absent original becomes equivalent empty history.")
                     restoreError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
-            confirmButton = { TextButton(enabled = !importing && token != null && recoveryToken != null && !previewRequired, onClick = {
+            confirmButton = { TextButton(enabled = !importing && recoveryAccessToken != null && recoveryToken != null && !previewRequired, onClick = {
                 importing = true
                 onRestoreRevision(revision.id, recoveryToken!!, importedBundle) { result ->
                     importing = false

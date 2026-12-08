@@ -174,7 +174,7 @@ fun CalorieScreen(
     val editorTicket = editorGeneration
     val editor: @Composable () -> Unit = {
         editorSession?.let { session ->
-            PersistentFoodEditor(session, history,
+            PersistentFoodEditor(session, storageState?.history ?: history,
                 onSessionChange = {
                     if (editorTicket == editorGeneration && editorSession != null) editorSession = it
                 },
@@ -194,6 +194,7 @@ fun CalorieScreen(
                 onSavingChange = { if (editorTicket == editorGeneration) editorSaving = it },
                 onImmediateMessage = { editorHasImmediateMessage = true },
                 onDetailsOpened = { editorScrollBeforeDetails = editorScroll.value },
+                latestToken = token,
                 onDetailsClosed = {
                     val offset = editorScrollBeforeDetails
                     editorScope.launch {

@@ -1,8 +1,9 @@
 package com.chiron.core.common
 
 import java.security.MessageDigest
+import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
-import kotlin.math.ceil
 
 const val LEGACY_HISTORY_KEY = "calorie_history"
 const val SAFETY_BASELINE_KEY = "calorie_safety_baseline_v1"
@@ -66,7 +67,12 @@ private const val EMPTY_HISTORY = """{"version":1,"entries":[],"targets":[]}"""
 
 private data class SafetyState(
     val current: RawHistory, val baseline: String?, val archive: SafetyArchive,
-    val links: SafetyLinks?, val history: CalorieHistory, val needsUpgrade: Boolean
+    val links: SafetyLinks?, val history: CalorieHistory, val needsUpgrade: Boolean,
+    val ambiguousLegacy: Boolean = false
+)
+
+private class AmbiguousLegacyArchive : IllegalArgumentException(
+    "Legacy food update has ambiguous archive identity; recover and review"
 )
 
 private fun currentRaw(values: Map<String, String>): RawHistory =
@@ -110,7 +116,30 @@ private fun validateLinkSource(links: SafetyLinks, archive: SafetyArchive) {
     }
 }
 
-private fun readSafety(values: Map<String, String>): SafetyState {
+private fun reconcileLegacyArchive(
+    history: CalorieHistory, raw: RawHistory, links: SafetyLinks?, archive: SafetyArchive
+): CalorieHistory {
+    if (history.archiveStatusExplicit || links == null || links.sourceRevision == foodRevisionId(raw)) return history
+    val sourceRaw = archive.revisions.getValue(links.sourceRevision)
+    val source = project(parseCurrent(sourceRaw), sourceRaw, links)
+    if (source.archivedFoodIds.isEmpty()) return history
+    val archivedRows = source.entries.filter { it.foodId in source.archivedFoodIds }
+    val archivedNames = archivedRows.map { foodNameKey(it.name) }.filter { it.isNotEmpty() }.toSet()
+    val previous = source.entries.associateBy { it.id }
+    val incomingIds = history.entries.map { it.id }.toSet()
+    if (archivedRows.any { it.id !in incomingIds }) throw AmbiguousLegacyArchive()
+    history.entries.forEach { entry ->
+        val old = previous[entry.id]
+        if (old?.foodId in source.archivedFoodIds || entry.foodId in source.archivedFoodIds ||
+            foodNameKey(entry.name) in archivedNames) {
+            if (old == null || entry.copy(foodId = null) != old.copy(foodId = null) ||
+                (entry.foodId != null && entry.foodId != old.foodId)) throw AmbiguousLegacyArchive()
+        }
+    }
+    return history.copy(archivedFoodIds = source.archivedFoodIds, archiveStatusExplicit = true)
+}
+
+private fun readSafety(values: Map<String, String>, recoveryOnly: Boolean = false): SafetyState {
     val current = currentRaw(values)
     val parsed = parseCurrent(current)
     val count = listOf(SAFETY_BASELINE_KEY, SAFETY_ARCHIVE_KEY, SAFETY_LINKS_KEY).count(values::containsKey)
@@ -123,7 +152,14 @@ private fun readSafety(values: Map<String, String>): SafetyState {
     }
     val links = values[SAFETY_LINKS_KEY]?.let { readLinks(JSONObject(it), archive) }
     links?.let { validateLinkSource(it, archive) }
-    val history = project(parsed, current, links)
+    val history = try {
+        project(reconcileLegacyArchive(parsed, current, links, archive), current, links)
+    } catch (error: AmbiguousLegacyArchive) {
+        if (!recoveryOnly) throw error
+        val source = archive.revisions.getValue(requireNotNull(links).sourceRevision)
+        return SafetyState(current, baseline, archive, links, project(parseCurrent(source), source, links),
+            needsUpgrade = true, ambiguousLegacy = true)
+    }
     return SafetyState(current, baseline, archive, links, history,
         count == 0 || links?.sourceRevision != foodRevisionId(current))
 }
@@ -135,6 +171,16 @@ private fun readable(raw: RawHistory): Boolean = try {
     false
 }
 
+private fun restorableRevision(raw: RawHistory, state: SafetyState): Boolean = try {
+    val parsed = parseCurrent(raw)
+    restoreProjection(parsed, raw, listOf(state.links), state.ambiguousLegacy)
+    true
+} catch (_: IllegalArgumentException) {
+    false
+} catch (_: org.json.JSONException) {
+    false
+}
+
 private fun summaries(state: SafetyState): List<FoodRevisionSummary> {
     val currentId = foodRevisionId(state.current)
     val revisions = state.archive.revisions.toMutableMap()
@@ -143,14 +189,18 @@ private fun summaries(state: SafetyState): List<FoodRevisionSummary> {
         val origins = state.archive.events.values.filter { it.before == id || it.after == id }
             .map { it.kind }.plus(state.archive.snapshots.values.filter { it.revision == id }.map { it.origin })
             .distinct().sorted()
+        val restorable = readable(raw) && restorableRevision(raw, state)
         FoodRevisionSummary(id, id == state.baseline, id == currentId, raw.present,
-            readable(raw), origins, raw.raw)
+            restorable, origins, raw.raw)
     }
 }
 
 fun inspectFoodState(values: Map<String, String>): FoodReadState = try {
     val state = readSafety(values)
     FoodReadState(state.history, storageToken(values), summaries(state), state.needsUpgrade, null)
+} catch (error: AmbiguousLegacyArchive) {
+    val state = readSafety(values, recoveryOnly = true)
+    FoodReadState(null, storageToken(values), summaries(state), true, error.message)
 } catch (error: Exception) {
     FoodReadState(null, null, emptyList(), false, error.message ?: "Invalid food safety data")
 }
@@ -181,9 +231,19 @@ private fun stageUpgrade(values: MutableMap<String, String>, token: String): Saf
         archive.addEvent("legacy_observed", token, state.links.sourceRevision, currentId)
     }
     if (state.needsUpgrade) {
+        val parsed = parseCurrent(state.current)
+        val reconciledRaw = if (!parsed.archiveStatusExplicit && state.history.archiveStatusExplicit) {
+            val json = JSONObject(state.current.raw ?: EMPTY_HISTORY)
+            json.put("archivedFoodIds", JSONArray(state.history.archivedFoodIds.sorted()))
+            RawHistory(true, json.toString()).also {
+                val reconciledId = archive.addRevision(it)
+                archive.addEvent("legacy_observed", token, currentId, reconciledId)
+                values[LEGACY_HISTORY_KEY] = it.raw!!
+            }
+        } else state.current
         values[SAFETY_BASELINE_KEY] = baseline
         values[SAFETY_ARCHIVE_KEY] = archiveJson(archive).toString()
-        values[SAFETY_LINKS_KEY] = linksJson(buildLinks(state.current, state.history)).toString()
+        values[SAFETY_LINKS_KEY] = linksJson(buildLinks(reconciledRaw, state.history)).toString()
     }
     return readSafety(values)
 }
@@ -200,6 +260,11 @@ private fun validateBundle(bundle: FoodRecoveryBundle): Pair<SafetyArchive, Safe
     validateLinkSource(links, archive)
     project(parseCurrent(bundle.current), bundle.current, links)
     return archive to links
+}
+
+internal fun projectFoodRecovery(bundle: FoodRecoveryBundle): CalorieHistory {
+    val (_, links) = validateBundle(bundle)
+    return project(parseCurrent(bundle.current), bundle.current, links)
 }
 
 private fun mergeBundle(archive: SafetyArchive, bundle: FoodRecoveryBundle) {
@@ -220,9 +285,6 @@ private fun addImport(archive: SafetyArchive, incoming: FoodImport?) {
 }
 
 private fun validateCandidate(history: CalorieHistory): CalorieHistory {
-    require(history.entries.all { it.servings == ceil(it.servings) && roundedServings(it) == it.servings }) {
-        "Servings must be whole numbers"
-    }
     val raw = serializeLegacyHistory(history)
     val parsed = CalorieHistory.parse(raw)
     project(parsed, RawHistory(true, raw), null)
@@ -256,15 +318,60 @@ private fun saveFood(values: MutableMap<String, String>, state: SafetyState, tok
     applyMutation(values, state, token, raw, kind, validated)
 }
 
+private fun restoreProjection(
+    parsed: CalorieHistory, selected: RawHistory, candidates: List<SafetyLinks?>, ambiguousLegacy: Boolean
+): Pair<CalorieHistory, Boolean> {
+    val matches = candidates.filterNotNull().filter { it.sourceRevision == foodRevisionId(selected) }
+    val links = matches.firstOrNull().takeIf {
+        matches.map { candidate -> candidate.links.associateBy { link -> link.entry.id } }.distinct().size <= 1
+    }
+    val linkedRows = links?.links?.associateBy { it.entry.id }.orEmpty()
+    val archiveUnknownStatus = ambiguousLegacy && !parsed.archiveStatusExplicit
+    val needsArchiveIdentity = parsed.archiveStatusExplicit && parsed.archivedFoodIds.isNotEmpty()
+    val uncertain = parsed.entries.filter { entry ->
+        foodNameKey(entry.name).isNotEmpty() && entry.foodId == null &&
+            linkedRows[entry.id]?.entry != entry.copy(foodId = null) &&
+            (archiveUnknownStatus || needsArchiveIdentity || (matches.isNotEmpty() && links == null))
+    }
+    if (uncertain.isEmpty() && !archiveUnknownStatus) {
+        return project(parsed, selected, links) to false
+    }
+    val uncertainIds = uncertain.associate { entry ->
+        entry.id to UUID.nameUUIDFromBytes(
+            "chiron:recovery:${foodRevisionId(selected)}:${entry.id}".toByteArray(Charsets.UTF_8)
+        ).toString()
+    }
+    val attached = parsed.entries.map { entry ->
+        val matched = linkedRows[entry.id]?.takeIf { it.entry == entry.copy(foodId = null) }?.foodId
+        entry.copy(foodId = entry.foodId ?: matched ?: uncertainIds[entry.id])
+    }
+    val archived = parsed.archivedFoodIds + uncertainIds.values +
+        if (archiveUnknownStatus) attached.mapNotNull { it.foodId } else emptyList()
+    val recovered = parsed.copy(entries = attached, archivedFoodIds = archived.toSet(), archiveStatusExplicit = true)
+    return project(recovered, selected, null) to true
+}
+
 private fun restoreFood(values: MutableMap<String, String>, state: SafetyState, token: String, command: FoodCommand.Restore) {
-    command.bundleJson?.let { mergeBundle(state.archive, parseFoodRecovery(it)) }
+    val bundle = command.bundleJson?.let(::parseFoodRecovery)
+    bundle?.let { mergeBundle(state.archive, it) }
     val selected = state.archive.revisions[command.revisionId]
         ?: throw IllegalArgumentException("Unknown revision")
     val parsed = parseCurrent(selected)
     captureSnapshots(state.archive, parsed)
-    val raw = if (selected.present) selected else RawHistory(true, EMPTY_HISTORY)
-    val projected = project(parsed, raw, null)
+    val (projected, recoveredUnknown) = restoreProjection(
+        parsed, selected, listOf(state.links, bundle?.let { validateBundle(it).second }), state.ambiguousLegacy)
+    val raw = if (recoveredUnknown) RawHistory(true, serializeLegacyHistory(projected))
+        else if (selected.present) selected else RawHistory(true, EMPTY_HISTORY)
     applyMutation(values, state, token, raw, "rollback", projected)
+}
+
+private fun stageRecovery(values: MutableMap<String, String>, token: String): SafetyState {
+    val state = readSafety(values, recoveryOnly = true)
+    require(state.ambiguousLegacy) { "Food recovery state changed" }
+    val currentId = state.archive.addRevision(state.current)
+    captureSnapshots(state.archive, parseCurrent(state.current))
+    state.archive.addEvent("legacy_observed", token, requireNotNull(state.links).sourceRevision, currentId)
+    return state
 }
 
 fun planFoodTransition(values: Map<String, String>, command: FoodCommand): FoodTransition = try {
@@ -275,7 +382,12 @@ fun planFoodTransition(values: Map<String, String>, command: FoodCommand): FoodT
         FoodCommand.Upgrade -> Unit
     }
     val staged = values.toMutableMap()
-    val state = stageUpgrade(staged, token)
+    val state = try {
+        stageUpgrade(staged, token)
+    } catch (error: AmbiguousLegacyArchive) {
+        if (command !is FoodCommand.Restore) throw error
+        stageRecovery(staged, token)
+    }
     when (command) {
         FoodCommand.Upgrade -> Unit
         is FoodCommand.Save -> saveFood(staged, state, token, command)

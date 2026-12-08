@@ -17,7 +17,6 @@ import com.chiron.core.common.*
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.ceil
 
 internal data class FoodDraft(
     val id: String = UUID.randomUUID().toString(),
@@ -74,17 +73,19 @@ private val FoodEditorSessionSaver = listSaver<FoodEditorSession?, Any>(
 internal fun rememberFoodEditorState(): MutableState<FoodEditorSession?> =
     rememberSaveable(stateSaver = FoodEditorSessionSaver) { mutableStateOf<FoodEditorSession?>(null) }
 
-private fun FoodDraft.entry(date: LocalDate): CalorieEntry {
+private fun FoodDraft.entry(date: LocalDate, original: CalorieEntry? = null): CalorieEntry {
     val count = servings.toDouble()
-    require(count.isFinite() && count >= 1 && count == ceil(count) && count + 1 > count) {
-        "Servings must be a whole number of at least 1."
-    }
-    return CalorieEntry(id, date, name.trim(), calories.toDouble(), protein.toDouble(),
+    require(count != 0.0) { "Enter at least 0.01 servings or remove the row." }
+    if (count != original?.servings) requireDecimalServings(count)
+    val savedName = if (name == original?.name) name else name.trim()
+    return CalorieEntry(id, date, savedName, calories.toDouble(), protein.toDouble(),
         count, description, foodId)
 }
 
 private fun canStep(row: FoodDraft, delta: Int): Boolean = runCatching {
-    val value = changeWholeServings(row.servings.toDouble(), delta)
+    val current = row.servings.toDouble()
+    val value = changeDecimalServings(current, delta)
+    require(value != current)
     val calories = row.calories.toDouble()
     val protein = row.protein.toDouble()
     require((calories * value).isFinite() && (protein * value).isFinite())
@@ -96,14 +97,17 @@ internal fun PersistentFoodEditor(
     onSessionChange: (FoodEditorSession) -> Unit, onDismiss: () -> Unit,
     onSave: (CalorieEditorSave, (Result<Unit>) -> Unit) -> Unit,
     onSavingChange: (Boolean) -> Unit, onImmediateMessage: () -> Unit = {},
-    onDetailsOpened: () -> Unit = {}, onDetailsClosed: () -> Unit = {}
+    onDetailsOpened: () -> Unit = {}, onDetailsClosed: () -> Unit = {},
+    latestToken: String? = session.storageToken
 ) {
     var saving by remember { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf<String?>(null) }
     var detailValues by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var detailDrafts by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var stage by rememberSaveable { mutableStateOf("") }
-    val sourceJson = rememberSaveable { history.toJson() }
+    var sourceJson by rememberSaveable { mutableStateOf(history.toJson()) }
+    var reviewing by rememberSaveable { mutableStateOf(false) }
+    val stale = latestToken == null || latestToken != session.storageToken
     fun openDetails(row: FoodDraft) {
         onDetailsOpened()
         detailValues = detailDrafts.chunked(8).firstOrNull { it.firstOrNull() == row.id } ?: packRow(row)
@@ -125,17 +129,25 @@ internal fun PersistentFoodEditor(
             key(row.id) {
                 if (session.originalIds != null) {
                     CalorieFoodCard(row.name, row.description, row.calories, row.protein,
-                        row.servings.toDoubleOrNull()?.let(::formatCalorieNumber) ?: row.servings,
+                        row.servings,
                         canStep(row, -1), canStep(row, 1), !saving,
                         onEdit = { openDetails(row) },
-                        onDecrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), -1).toLong().toString())) },
-                        onIncrease = { update(row.copy(servings = changeWholeServings(row.servings.toDouble(), 1).toLong().toString())) },
-                        onRemove = { onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id })) })
+                        onDecrease = { update(row.copy(servings = changeDecimalServings(row.servings.toDouble(), -1).toString())) },
+                        onIncrease = { update(row.copy(servings = changeDecimalServings(row.servings.toDouble(), 1).toString())) },
+                        onRemove = {
+                            detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == row.id }.flatten()
+                            onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id }))
+                        })
+                    if (row.servings.toDoubleOrNull() == 0.0) {
+                        Text("Enter at least 0.01 servings or remove this row.",
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 } else {
                     Text("Food ${index + 1}", style = MaterialTheme.typography.titleSmall)
-                    FoodFields(row, !saving, true, history.entries, ::update)
+                    FoodFields(row, !saving, true, history, ::update)
                     if (session.rows.size > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(enabled = !saving, onClick = {
+                            detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == row.id }.flatten()
                             onSessionChange(session.copy(rows = session.rows.filterNot { it.id == row.id }))
                         }) { Text("Remove row", color = MaterialTheme.colorScheme.error) }
                     }
@@ -147,24 +159,64 @@ internal fun PersistentFoodEditor(
             FilledTonalButton(enabled = !saving, onClick = {
                 if (session.originalIds != null) {
                     onDetailsOpened()
-                    detailValues = packRow(FoodDraft()); stage = "add"
+                    detailValues = detailDrafts.chunked(8).firstOrNull { values ->
+                        session.rows.none { it.id == values.firstOrNull() }
+                    } ?: packRow(FoodDraft())
+                    stage = "add"
                 }
                 else onSessionChange(session.copy(rows = session.rows + FoodDraft()))
             }) { Text("+ Add row") }
         }
         message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (session.storageToken == null) Text("Reopen this draft before saving.", color = MaterialTheme.colorScheme.error)
+        if (stale) {
+            Text("Food data changed or is unavailable. Review the latest data before saving.",
+                color = MaterialTheme.colorScheme.error)
+            TextButton(enabled = !saving && latestToken != null, onClick = { reviewing = true }) {
+                Text("Review latest data")
+            }
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
-            TextButton(enabled = !saving && session.storageToken != null, onClick = {
+            TextButton(enabled = !saving && !stale, onClick = {
+                val retained = detailDrafts.chunked(8).firstOrNull()
+                val unresolved = session.rows.firstOrNull { needsFoodChoice(it, history) }
+                val archivedEdit = session.rows.firstOrNull { changesArchivedFood(it, history) }
+                val unlinked = session.rows.firstOrNull {
+                    it.id !in session.originalIds.orEmpty() && it.foodId == null &&
+                        activeNameMatches(it.name, history).isNotEmpty()
+                }
+                if (retained != null) {
+                    detailValues = retained
+                    stage = if (session.rows.any { it.id == retained.firstOrNull() }) "edit" else "add"
+                    onDetailsOpened()
+                } else if (archivedEdit != null) {
+                    detailValues = packRow(archivedEdit); stage = "archived"; onDetailsOpened()
+                } else if (unlinked != null) {
+                    val matches = activeNameMatches(unlinked.name, history)
+                    val selected = matches.singleOrNull()
+                    val linked = selected?.let { linkTypedFood(unlinked, it) }
+                    if (linked != null && !needsFoodChoice(linked, history)) {
+                        update(linked)
+                        message = "Matched existing food. Review the row and save again."
+                    } else {
+                        detailValues = packRow(linked ?: unlinked)
+                        stage = if (selected == null) "select" else "choose"
+                        onDetailsOpened()
+                    }
+                } else if (unresolved != null) {
+                    detailValues = detailDrafts.chunked(8).firstOrNull { it.firstOrNull() == unresolved.id }
+                        ?: packRow(unresolved)
+                    stage = "choose"; onDetailsOpened()
+                } else {
                 val request = runCatching {
-                    CalorieEditorSave(session.rows.map { it.entry(session.date) }, session.originalIds,
+                    val originals = CalorieHistory.parse(sourceJson).entries.associateBy { it.id }
+                    CalorieEditorSave(session.rows.map { it.entry(session.date, originals[it.id]) }, session.originalIds,
                         session.rows.mapNotNull { row -> row.detailsMode?.let {
-                            CalorieFoodEdit(row.id, it, row.foodId)
+                            CalorieFoodEdit(row.id, it, row.foodId, it == FoodEditMode.OverwriteExisting)
                         } }, if (session.originalIds != null) CalorieHistory.parse(sourceJson).entries else null,
                         expectedStorageToken = session.storageToken)
                 }
-                request.onFailure { message = it.message ?: "Check calories, protein and whole servings."; onImmediateMessage() }
+                request.onFailure { message = it.message ?: "Check calories, protein and servings."; onImmediateMessage() }
                     .onSuccess {
                         saving = true; onSavingChange(true); message = null
                         onSave(it) { result ->
@@ -174,6 +226,7 @@ internal fun PersistentFoodEditor(
                             }
                         }
                     }
+                }
             }) { Text(if (saving) "Saving…" else "Save") }
         }
     }
@@ -186,10 +239,68 @@ internal fun PersistentFoodEditor(
                 detailDrafts = detailDrafts.chunked(8).filterNot { values -> values.firstOrNull() == it.id }.flatten()
                 detailValues = null; stage = ""; onDetailsClosed()
             }, { discard ->
-                if (discard) detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == draft.id }.flatten()
+                val baseline = session.rows.firstOrNull { it.id == draft.id } ?: FoodDraft(id = draft.id)
+                if (discard || draft == baseline) detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == draft.id }.flatten()
                 else retainDetails(values)
                 detailValues = null; stage = ""; onDetailsClosed()
             })
+    }
+    if (reviewing) {
+        ReviewLatestDialog(session, CalorieHistory.parse(sourceJson), history,
+            canAccept = latestToken != null && session.originalIds.orEmpty().all { id -> history.entries.any { it.id == id } },
+            onDismiss = { reviewing = false }, onAccept = {
+                sourceJson = history.toJson()
+                onSessionChange(session.copy(storageToken = latestToken,
+                    rows = session.rows.map { it.copy(detailsMode = null) }))
+                detailDrafts = detailDrafts.chunked(8).map { packRow(unpackRow(it).copy(detailsMode = null)) }.flatten()
+                message = null; reviewing = false
+            })
+    }
+}
+
+private fun activeNameMatches(name: String, history: CalorieHistory): List<CalorieEntry> {
+    val key = foodNameKey(name)
+    if (key.isEmpty()) return emptyList()
+    return history.entries.filter { it.foodId != null && it.foodId !in history.archivedFoodIds &&
+        foodNameKey(it.name) == key }.distinctBy { it.foodId }
+}
+
+private fun linkTypedFood(row: FoodDraft, food: CalorieEntry): FoodDraft =
+    row.copy(name = food.name, foodId = food.foodId,
+        calories = row.calories.ifBlank { food.caloriesPerServing.toString() },
+        protein = row.protein.ifBlank { food.proteinPerServing.toString() },
+        description = row.description.ifBlank { food.description })
+
+@Composable
+private fun ReviewLatestDialog(
+    session: FoodEditorSession, original: CalorieHistory, latest: CalorieHistory,
+    canAccept: Boolean, onDismiss: () -> Unit, onAccept: () -> Unit
+) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Review latest food data") },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Compare saved values with your draft. Confirming keeps your draft and resets prior food choices.")
+                if (!canAccept) Text("A log was removed or storage is unavailable. This draft cannot safely replace it.",
+                    color = MaterialTheme.colorScheme.error)
+                Text("Your draft", style = MaterialTheme.typography.titleSmall)
+                session.rows.forEach { Text("${it.name} · ${it.calories} kcal · ${it.protein} g · ${it.servings} servings · ${it.description}") }
+                ReviewHistory("Previously saved", original)
+                ReviewHistory("Latest saved", latest)
+            }
+        },
+        confirmButton = { TextButton(enabled = canAccept, onClick = onAccept) { Text("Keep draft and review choices") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+@Composable
+private fun ReviewHistory(label: String, history: CalorieHistory) {
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    if (history.entries.isEmpty()) Text("No saved food logs.")
+    history.entries.forEach {
+        val status = if (it.foodId in history.archivedFoodIds) "archived" else "active"
+        Text("${it.date} · ${it.name} · ${it.caloriesPerServing} kcal · ${it.proteinPerServing} g · " +
+            "${it.servings} servings · ${it.description} · $status · log ${it.id} · food ${it.foodId ?: "none"}")
     }
 }
 
@@ -197,8 +308,8 @@ internal fun PersistentFoodEditor(
 private fun ConflictReview(session: FoodEditorSession, history: CalorieHistory, enabled: Boolean,
     onEdit: (FoodDraft) -> Unit) {
     val names = session.rows.map { foodNameKey(it.name) }.toSet()
-    val conflicts = remember(history.entries, names) {
-        foodNutritionConflicts(history.entries).filter { it.nameKey in names }
+    val conflicts = remember(history, names) {
+        foodNutritionConflicts(history).filter { it.nameKey in names }
     }
     conflicts.forEach { conflict ->
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -244,13 +355,13 @@ private fun ConflictReview(session: FoodEditorSession, history: CalorieHistory, 
 
 @Composable
 private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolean,
-    history: List<CalorieEntry>, onChange: (FoodDraft) -> Unit) {
+    history: CalorieHistory, onChange: (FoodDraft) -> Unit) {
     var showSuggestions by remember { mutableStateOf(false) }
     var suggestionLimit by remember { mutableIntStateOf(10) }
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(row.name, {
-            onChange(row.copy(name = capitalizeFoodName(it), foodId = if (includeServings) null else row.foodId))
+            onChange(row.copy(name = capitalizeFoodName(it), detailsMode = null))
             showSuggestions = true
             suggestionLimit = 10
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
@@ -265,7 +376,7 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
                             showSuggestions = false
                             onChange(row.copy(name = food.name, description = food.description,
                             calories = food.caloriesPerServing.toString(), protein = food.proteinPerServing.toString(),
-                            foodId = food.foodId))
+                            foodId = food.foodId, detailsMode = null))
                         }) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(food.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -290,28 +401,58 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
             }
         }
     }
-    OutlinedTextField(row.description, { onChange(row.copy(description = it)) }, enabled = enabled,
+    OutlinedTextField(row.description, { onChange(row.copy(description = it, detailsMode = null)) }, enabled = enabled,
         label = { Text("Description (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
-    OutlinedTextField(row.calories, { onChange(row.copy(calories = it)) }, enabled = enabled,
+    OutlinedTextField(row.calories, { onChange(row.copy(calories = it, detailsMode = null)) }, enabled = enabled,
         label = { Text("Calories per serving") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    OutlinedTextField(row.protein, { onChange(row.copy(protein = it)) }, enabled = enabled,
+    OutlinedTextField(row.protein, { onChange(row.copy(protein = it, detailsMode = null)) }, enabled = enabled,
         label = { Text("Protein per serving (g)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     if (includeServings) OutlinedTextField(row.servings, { onChange(row.copy(servings = it)) }, enabled = enabled,
         label = { Text("Servings") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    if (includeServings && row.servings.toDoubleOrNull() == 0.0) {
+        Text("Enter at least 0.01 servings or remove this row.",
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
 }
+
+private fun needsFoodChoice(row: FoodDraft, history: CalorieHistory): Boolean {
+    if (row.detailsMode != null) return false
+    val source = history.entries.firstOrNull { it.foodId == row.foodId && it.foodId != null } ?: return false
+    if (source.foodId in history.archivedFoodIds) return false
+    val candidate = runCatching { row.entry(source.date, source) }.getOrNull() ?: return false
+    return source.name != candidate.name || !sameFoodNutrition(source, candidate) ||
+        (source.description != candidate.description &&
+            !(source.description.isBlank() && candidate.description.isNotBlank()))
+}
+
+private fun archivedOriginal(row: FoodDraft, history: CalorieHistory): CalorieEntry? =
+    history.entries.firstOrNull {
+        it.id == row.id && it.foodId != null && it.foodId in history.archivedFoodIds
+    }
+
+private fun changesArchivedFood(row: FoodDraft, history: CalorieHistory): Boolean {
+    val original = archivedOriginal(row, history) ?: return false
+    return row.foodId != original.foodId || row.name != original.name ||
+        row.description != original.description || row.calories.toDoubleOrNull() != original.caloriesPerServing ||
+        row.protein.toDoubleOrNull() != original.proteinPerServing || row.detailsMode != null
+}
+
+private fun restoreArchivedDetails(row: FoodDraft, original: CalorieEntry): FoodDraft =
+    row.copy(name = original.name, description = original.description,
+        calories = original.caloriesPerServing.toString(), protein = original.proteinPerServing.toString(),
+        foodId = original.foodId, detailsMode = null)
 
 @Composable
 private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditorSession,
     history: CalorieHistory, onChange: (FoodDraft) -> Unit, onStage: (String) -> Unit,
     onApply: (FoodDraft) -> Unit, onDismiss: (Boolean) -> Unit) {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val isNew = row.id !in session.originalIds.orEmpty()
     val collision = foodNameKey(row.name).isNotEmpty() && history.entries.any {
-        foodNameKey(it.name) == foodNameKey(row.name) && (stage != "overwrite" || it.foodId != row.foodId)
+        it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == foodNameKey(row.name)
     }
     AlertDialog(onDismissRequest = { onDismiss(false) },
         title = { Text(when (stage) { "warning" -> "Overwrite existing food"; "confirm" -> "Are you sure?"; else -> "Edit food" }) },
@@ -320,9 +461,23 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (stage) {
                     "warning", "confirm" -> Text("This changes calories or protein per serving in all ${history.entries.count { it.foodId == row.foodId }} linked historical logs and can change their totals. Dates and servings stay unchanged.")
-                    "choose" -> Text("Create a separate food or overwrite the existing food across history.")
-                    else -> FoodFields(row, true, stage == "add",
-                        if (stage == "add") history.entries else emptyList(), onChange)
+                    "choose" -> Text("Choose how to save these food changes.")
+                    "select" -> {
+                        Text("Several active foods share this name. Select the version to review.")
+                        activeNameMatches(row.name, history).forEach { food ->
+                            TextButton(onClick = {
+                                val linked = linkTypedFood(row, food)
+                                onChange(linked)
+                                if (needsFoodChoice(linked, history)) onStage("choose")
+                                else onApply(linked)
+                            }) {
+                                Text("${food.name} · ${food.caloriesPerServing} kcal · ${food.proteinPerServing} g · ${food.description}")
+                            }
+                        }
+                    }
+                    "archived" -> Text("This food is archived. Restore its original details to edit servings, or unarchive it in Manage foods before changing details.")
+                    else -> FoodFields(row, true, true,
+                        if (stage == "add") history else CalorieHistory(), onChange)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -331,34 +486,55 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
             when (stage) {
                 "warning" -> TextButton(onClick = { onStage("confirm") }) { Text("Continue") }
                 "confirm" -> TextButton(onClick = { onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting)) }) { Text("Overwrite") }
+                "archived" -> TextButton(onClick = {
+                    val original = archivedOriginal(row, history)
+                    if (original == null) error = "Food changed. Reopen the editor."
+                    else onApply(restoreArchivedDetails(row, original))
+                }) { Text("Restore original details") }
+                "select" -> TextButton(onClick = { onStage("edit") }) { Text("Edit name") }
                 "choose" -> Column {
                     TextButton(onClick = {
                         if (collision) error = "Name already exists. Rename this food."
                         else onApply(row.copy(detailsMode = FoodEditMode.CreateNew))
-                    }) { Text("Create new food") }
+                    }) { Text("Use a new name") }
+                    if (row.foodId != null) TextButton(onClick = {
+                        val source = history.entries.firstOrNull { it.foodId == row.foodId }
+                        if (source == null || row.name.trim() != source.name) error = "Keep the selected food name to archive it."
+                        else onApply(row.copy(detailsMode = FoodEditMode.ArchiveAndCreate))
+                    }) { Text("Archive and create new version") }
                     if (row.foodId != null) TextButton(onClick = {
                         val key = foodNameKey(row.name)
-                        if (key.isEmpty() || history.entries.any { foodNameKey(it.name) == key && it.foodId != row.foodId })
+                        val source = history.entries.firstOrNull { it.foodId == row.foodId }
+                        if (source == null || row.name.trim() != source.name || key.isEmpty() || history.entries.any {
+                                it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == key && it.foodId != row.foodId })
                             error = "Choose a unique, nonempty name before overwriting."
                         else {
                             error = null
                             val changesNutrition = runCatching {
-                                val original = session.rows.first { it.id == row.id }.entry(session.date)
-                                !sameFoodNutrition(original, row.entry(session.date))
+                                !sameFoodNutrition(source, row.entry(session.date, source))
                             }.getOrDefault(true)
                             if (changesNutrition) onStage("warning")
                             else onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting))
                         }
-                    }) { Text("Overwrite existing") }
+                    }) { Text("Change linked history") }
+                    TextButton(onClick = { error = null; onStage("edit") }) { Text("Edit details") }
                 }
                 else -> TextButton(onClick = {
-                    val valid = runCatching { row.entry(session.date) }
-                    valid.onFailure { error = "Enter valid non-negative calories and protein." }
+                    val original = history.entries.firstOrNull { it.id == row.id }
+                    val valid = runCatching { row.entry(session.date, original) }
+                    valid.onFailure { error = it.message ?: "Enter valid calories, protein and servings." }
                         .onSuccess {
-                            if (isNew) onApply(row) else { error = null; onStage("choose") }
+                            if (changesArchivedFood(row, history)) { error = null; onStage("archived") }
+                            else if (needsFoodChoice(row, history)) { error = null; onStage("choose") }
+                            else onApply(row)
                         }
                 }) { Text("Done") }
             }
         },
-        dismissButton = { TextButton(onClick = { onDismiss(true) }) { Text("Cancel") } })
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onDismiss(true) }) { Text("Discard changes") }
+                TextButton(onClick = { onDismiss(false) }) { Text("Cancel") }
+            }
+        })
 }

@@ -84,7 +84,7 @@ class FoodNutritionConflictTest {
     fun metadataOverwritePreservesAllHistoricalNutritionAndQuantities() {
         val second = food.copy(id = "second", date = date.minusDays(1), servings = 2.0)
         val history = CalorieHistory(listOf(food, second))
-        val changed = food.copy(name = "Renamed oats", description = "Updated description")
+        val changed = food.copy(description = "Updated description")
         assertTrue(sameFoodNutrition(food, changed))
         val request = CalorieEditorSave(
             entries = listOf(changed), originalIds = setOf(food.id),

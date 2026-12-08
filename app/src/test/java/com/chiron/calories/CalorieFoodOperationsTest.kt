@@ -50,7 +50,7 @@ class CalorieFoodOperationsTest {
         val history = CalorieHistory(rows)
         val raw = history.toJson()
         val normalized = normalizeCalorieHistory(history, raw)
-        assertEquals(2.0, normalized.entries[0].servings, 0.0)
+        assertEquals(1.2, normalized.entries[0].servings, 0.0)
         assertEquals(normalized.entries[0].foodId, normalized.entries[1].foodId)
         assertNotEquals(normalized.entries[0].foodId, normalized.entries[2].foodId)
         assertNull(normalized.entries[3].foodId)
@@ -63,11 +63,13 @@ class CalorieFoodOperationsTest {
         val history = CalorieHistory(listOf(first, second))
         val changed = first.copy(name = "New oats", caloriesPerServing = 80.0)
         val create = CalorieEditorSave(listOf(changed), setOf(first.id),
-            listOf(CalorieFoodEdit(first.id, FoodEditMode.CreateNew, "food")))
+            listOf(CalorieFoodEdit(first.id, FoodEditMode.CreateNew, "food")), history.entries)
         val detached = applyCalorieEditorSave(history, create)
         assertNotEquals("food", detached.entries.first { it.id == "a" }.foodId)
         assertEquals(second, detached.entries.first { it.id == "b" })
-        val overwrite = create.copy(foodEdits = listOf(CalorieFoodEdit("a", FoodEditMode.OverwriteExisting, "food")))
+        val overwrite = create.copy(entries = listOf(changed.copy(name = first.name)),
+            foodEdits = listOf(CalorieFoodEdit("a", FoodEditMode.OverwriteExisting, "food",
+                nutritionConfirmed = true)))
         val updated = applyCalorieEditorSave(history, overwrite)
         assertEquals(80.0, updated.entries.first { it.id == "b" }.caloriesPerServing, 0.0)
         assertEquals(2.0, updated.entries.first { it.id == "b" }.servings, 0.0)
@@ -102,9 +104,13 @@ class CalorieFoodOperationsTest {
     }
 
     @Test
-    fun saveRejectsFractionalAndBelowMinimumServings() {
+    fun saveAcceptsFractionsAndRejectsInvalidPrecisionWithoutChangingHistory() {
         val history = CalorieHistory(listOf(first))
-        listOf(0.5, 1.5).forEach { servings ->
+        listOf(0.01, 0.5, 1.5).forEach { servings ->
+            val request = CalorieEditorSave(listOf(first.copy(servings = servings)), setOf(first.id))
+            assertEquals(servings, applyCalorieEditorSave(history, request).entries.single().servings, 0.0)
+        }
+        listOf(0.001, 1.234).forEach { servings ->
             val request = CalorieEditorSave(listOf(first.copy(servings = servings)), setOf(first.id))
             assertThrows(IllegalArgumentException::class.java) { applyCalorieEditorSave(history, request) }
         }

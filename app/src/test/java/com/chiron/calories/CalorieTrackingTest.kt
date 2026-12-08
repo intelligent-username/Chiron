@@ -83,7 +83,8 @@ class CalorieTrackingTest {
     fun conversionRejectsUnsafeArithmetic() {
         assertEquals(2.0, roundedServings(CalorieEntry("a", day, "", 1.0, 1.0, 1.2)), 0.0)
         assertEquals(2.0, changeWholeServings(1.0, 1), 0.0)
-        assertThrows(IllegalArgumentException::class.java) { changeWholeServings(1.0, -1) }
+        assertEquals(0.0, changeWholeServings(1.0, -1), 0.0)
+        assertEquals(1.25, changeWholeServings(0.25, 1), 0.0)
         assertThrows(IllegalArgumentException::class.java) { changeWholeServings(Double.NaN, 1) }
         assertThrows(IllegalArgumentException::class.java) { changeWholeServings(Double.POSITIVE_INFINITY, 1) }
         assertThrows(IllegalArgumentException::class.java) { changeWholeServings(Double.MAX_VALUE, 1) }

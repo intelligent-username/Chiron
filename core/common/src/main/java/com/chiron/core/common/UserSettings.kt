@@ -144,7 +144,8 @@ class UserSettingsRepository(private val context: Context) {
             }
         }
         if (history == null && bundle == null) return null
-        return FoodImport(history ?: CalorieHistory(), bundle?.current?.raw ?: raw, bundle)
+        val incoming = bundle?.let(::projectFoodRecovery) ?: history ?: CalorieHistory()
+        return FoodImport(incoming, bundle?.current?.raw ?: raw, bundle)
     }
 
     private fun foodValues(prefs: Preferences): Map<String, String> =
@@ -160,7 +161,6 @@ class UserSettingsRepository(private val context: Context) {
         when (val result = planFoodTransition(values, command)) {
             is FoodTransition.Success -> result.writes.also { writes ->
                 require(writes.keys.all { name -> FOOD_KEYS.any { it.name == name } })
-                if (command is FoodCommand.Upgrade) require(LEGACY_HISTORY_KEY !in writes)
             }
             is FoodTransition.Blocked -> error(result.reason)
         }

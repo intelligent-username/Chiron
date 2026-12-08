@@ -107,15 +107,16 @@ class CalorieSavedStateTest {
     }
 
     @Test
-    fun dayCardsUseWholeServingControlsWithMinimum() {
+    fun dayCardsPreviewZeroWithoutRemovingTheRow() {
         compose.setContent { Screen(linkedHistory()) }
         openDayEditor()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
         compose.onNodeWithContentDescription("Edit food details").assertExists()
-        compose.onNodeWithContentDescription("Decrease servings").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Increase servings").performClick()
         compose.onNodeWithContentDescription("Decrease servings").performClick()
-        compose.onNodeWithContentDescription("Decrease servings").assertIsNotEnabled()
+        compose.onNodeWithText("Enter at least 0.01 servings or remove this row.").assertExists()
+        click("Save")
+        assertNoWrites()
+        compose.onNodeWithContentDescription("Increase servings").performClick()
         click("Save")
         compose.runOnIdle { assertEquals(1.0, replacements.single().first.single().servings, 0.0) }
     }
@@ -134,7 +135,7 @@ class CalorieSavedStateTest {
         compose.onNodeWithText("Edit food").assertExists()
         enter("Calories per serving", "75")
         click("Done")
-        click("Overwrite existing")
+        click("Change linked history")
         compose.onNodeWithText("Overwrite existing food").assertExists()
         assertTrue(requests.isEmpty())
         click("Continue")
@@ -186,7 +187,7 @@ class CalorieSavedStateTest {
         field("Calories per serving").assert(hasText("1.."))
         enter("Calories per serving", "75")
         click("Done")
-        click("Overwrite existing")
+        click("Change linked history")
         click("Continue")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Are you sure?").assertExists()
@@ -234,18 +235,67 @@ class CalorieSavedStateTest {
         enter("Protein per serving (g)", "3")
         enter("Servings", "1.5")
         compose.onNodeWithText("Save").performClick()
-        assertNoWrites()
-        enter("Servings", "2")
-        compose.onNodeWithText("Save").performClick()
         compose.runOnIdle {
             assertEquals(1, additions.size)
             val saved = additions.single()
             assertEquals(listOf("First draft", "Last draft"), saved.map { it.name })
             assertTrue(saved.all { it.date == selectedDate })
             assertEquals(2, saved.map { it.id }.toSet().size)
-            assertEquals(200.0, saved[0].calories, 0.0)
+            assertEquals(1.5, saved[0].servings, 0.0)
+            assertEquals(150.0, saved[0].calories, 0.0)
             assertEquals(500.0, saved[1].calories, 0.0)
             assertTrue(replacements.isEmpty())
+        }
+    }
+
+    @Test
+    fun typedExactNameLinksExistingFoodBeforeSaving() {
+        compose.setContent { Screen(linkedHistory()) }
+        click("Log food")
+        enter("Name (optional)", "Oats")
+        click("Save")
+        compose.onNodeWithText("Matched existing food. Review the row and save again.").assertExists()
+        assertNoWrites()
+        click("Save")
+        compose.runOnIdle {
+            assertEquals("food", additions.single().single().foodId)
+            assertEquals(40.0, additions.single().single().caloriesPerServing, 0.0)
+        }
+    }
+
+    @Test
+    fun changedSelectedFoodCanArchiveAndCreate() {
+        val requests = mutableListOf<CalorieEditorSave>()
+        compose.setContent {
+            Screen(linkedHistory()) { request, complete ->
+                requests.add(request)
+                complete(Result.success(Unit))
+            }
+        }
+        openDayEditor()
+        compose.onNodeWithContentDescription("Edit food details").performClick()
+        enter("Calories per serving", "75")
+        click("Done")
+        click("Archive and create new version")
+        click("Save")
+        compose.runOnIdle {
+            assertEquals(FoodEditMode.ArchiveAndCreate, requests.single().foodEdits.single().mode)
+            assertEquals("food", requests.single().entries.single().foodId)
+            assertEquals(75.0, requests.single().entries.single().caloriesPerServing, 0.0)
+        }
+    }
+
+    @Test
+    fun fillingBlankDescriptionDoesNotRequireConflictChoice() {
+        compose.setContent { Screen(linkedHistory()) }
+        openDayEditor()
+        compose.onNodeWithContentDescription("Edit food details").performClick()
+        enter("Description (optional)", "Rolled oats")
+        click("Done")
+        compose.onNodeWithText("Choose how to save these food changes.").assertDoesNotExist()
+        click("Save")
+        compose.runOnIdle {
+            assertEquals("Rolled oats", replacements.single().first.single().description)
         }
     }
 

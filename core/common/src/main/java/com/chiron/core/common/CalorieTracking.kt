@@ -2,6 +2,7 @@ package com.chiron.core.common
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
@@ -60,6 +61,9 @@ fun foodNutritionConflicts(entries: List<CalorieEntry>): List<FoodNutritionConfl
             if (variants.size > 1) FoodNutritionConflict(nameKey, variants) else null
         }.sortedBy { it.nameKey }
 
+fun foodNutritionConflicts(history: CalorieHistory): List<FoodNutritionConflict> =
+    foodNutritionConflicts(history.entries.filter { it.foodId !in history.archivedFoodIds })
+
 fun conflictingFoodNames(entries: List<CalorieEntry>): Set<String> =
     foodNutritionConflicts(entries).mapTo(linkedSetOf()) { it.nameKey }
 
@@ -77,10 +81,23 @@ fun roundedServings(entry: CalorieEntry): Double {
 }
 
 fun changeWholeServings(servings: Double, delta: Int): Double {
-    require(servings.isFinite() && servings >= 1.0 && servings == ceil(servings))
+    return changeDecimalServings(servings, delta)
+}
+
+fun requireDecimalServings(servings: Double) {
+    require(servings.isFinite() && servings >= 0.01 &&
+        BigDecimal.valueOf(servings).stripTrailingZeros().scale() <= 2) {
+        "Servings must be at least 0.01 with at most two decimal places"
+    }
+}
+
+fun changeDecimalServings(servings: Double, delta: Int): Double {
+    require(servings.isFinite() && servings >= 0.0)
     require(delta == -1 || delta == 1)
-    val result = servings + delta
-    require(result.isFinite() && result >= 1.0 && result != servings && result + 1.0 > result)
+    val value = BigDecimal.valueOf(servings).add(BigDecimal.valueOf(delta.toLong()))
+    if (value < BigDecimal.valueOf(0.01)) return 0.0
+    val result = value.toDouble()
+    require(result.isFinite() && BigDecimal.valueOf(result).compareTo(value) == 0 && result != servings)
     return result
 }
 
@@ -128,6 +145,9 @@ fun foodSuggestions(history: List<CalorieEntry>, query: String): List<CalorieEnt
     return rankFoodSearch(variants, query)
 }
 
+fun foodSuggestions(history: CalorieHistory, query: String): List<CalorieEntry> =
+    foodSuggestions(history.entries.filter { it.foodId !in history.archivedFoodIds }, query)
+
 data class CalorieTarget(val date: LocalDate, val calories: Double?, val protein: Double?) {
     init {
         require(calories == null || calories.isFinite() && calories > 0)
@@ -138,13 +158,22 @@ data class CalorieTarget(val date: LocalDate, val calories: Double?, val protein
 data class CalorieHistory(
     val entries: List<CalorieEntry> = emptyList(),
     val targets: List<CalorieTarget> = emptyList(),
-    val recoverySnapshots: List<CalorieRecoverySnapshot> = emptyList()
+    val recoverySnapshots: List<CalorieRecoverySnapshot> = emptyList(),
+    val archivedFoodIds: Set<String> = emptySet(),
+    val archiveStatusExplicit: Boolean = true
 ) {
+    init {
+        require(archivedFoodIds.all { it.isNotBlank() })
+        require(archiveStatusExplicit || archivedFoodIds.isEmpty())
+    }
     fun targetFor(date: LocalDate): CalorieTarget? = targets.filter { it.date <= date }.maxByOrNull { it.date }
     fun globalTarget(): CalorieTarget? = targets.maxByOrNull { it.date }
 
     fun toJson(): String = JSONObject().apply {
         put("version", 1)
+        if (archiveStatusExplicit) put("archivedFoodIds", JSONArray().apply {
+            archivedFoodIds.sorted().forEach { put(it) }
+        })
         put("entries", JSONArray().apply {
             entries.forEach { entry ->
                 put(JSONObject().put("id", entry.id).put("date", entry.date.toString())
@@ -199,7 +228,9 @@ data class CalorieHistory(
                         if (row.isNull("calories")) null else row.getDouble("calories"),
                         if (row.isNull("protein")) null else row.getDouble("protein"))
                 },
-                recoverySnapshots = parseSnapshots(json)
+                recoverySnapshots = parseSnapshots(json),
+                archivedFoodIds = parseArchivedFoodIds(json),
+                archiveStatusExplicit = json.has("archivedFoodIds")
             )
             require(result.entries.map { it.id }.distinct().size == result.entries.size) { "Duplicate calorie entry IDs" }
             require(result.targets.map { it.date }.distinct().size == result.targets.size) { "Duplicate target dates" }
@@ -207,6 +238,18 @@ data class CalorieHistory(
                 "Duplicate recovery snapshot IDs"
             }
             return result
+        }
+
+        private fun parseArchivedFoodIds(json: JSONObject): Set<String> {
+            if (!json.has("archivedFoodIds")) return emptySet()
+            val array = json.getJSONArray("archivedFoodIds")
+            val ids = (0 until array.length()).map {
+                val value = array.get(it)
+                require(value is String && value.isNotBlank()) { "Invalid archived food ID" }
+                value
+            }
+            require(ids.distinct().size == ids.size) { "Duplicate archived food IDs" }
+            return ids.toSet()
         }
 
         private fun parseFoodId(row: JSONObject): String? {
