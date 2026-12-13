@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -43,11 +44,28 @@ fun WorkoutEditor(
 ) {
     if (workout == null) return
 
-    val entries by viewModel.getEntriesForWorkout(workout.id)
-        .collectAsState(initial = emptyList<ExerciseEntry>())
     val uiState by viewModel.uiState.collectAsState()
     val displayInKg = uiState.displayInKg
     val distanceUnit = uiState.distanceUnit
+    val isOpening = LocalWorkoutHeaderMotion.current?.isOpening(workout.id) == true
+    var contentReady by remember(workout.id) { mutableStateOf(false) }
+    LaunchedEffect(workout.id, isOpening) {
+        contentReady = false
+        if (!isOpening) {
+            // Let the final header frame draw before composing cards, icons and preview queries.
+            withFrameNanos { }
+            contentReady = true
+        }
+    }
+    val entries = if (contentReady && !isOpening) {
+        val entriesFlow = remember(viewModel, workout.id) {
+            viewModel.getEntriesForWorkout(workout.id)
+        }
+        val loadedEntries by entriesFlow.collectAsState(initial = emptyList<ExerciseEntry>())
+        loadedEntries
+    } else {
+        emptyList()
+    }
 
     // ── Dialog visibility ──────────────────────────────────────────────────────
     var showAddExerciseDialog by remember { mutableStateOf(false) }

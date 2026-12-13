@@ -82,23 +82,28 @@ fun ExerciseEntryCard(
     highlightedEntryId: Long? = null,
     highlightedSetIndex: Int? = null
 ) {
-    val sets by viewModel.getSetsForEntry(entry.id).collectAsState(initial = emptyList())
-    var exercise by remember { mutableStateOf<Exercise?>(null) }
+    val setsFlow = remember(viewModel, entry.id) { viewModel.getSetsForEntry(entry.id) }
+    val sets by setsFlow.collectAsState(initial = emptyList())
+    var exercise by remember(viewModel, entry.exerciseId) { mutableStateOf<Exercise?>(null) }
     var showReplaceExercise by remember(entry.id) { mutableStateOf(false) }
-    var exerciseNotes by remember { mutableStateOf(entry.notes ?: "") }
+    var exerciseNotes by remember(entry.id) { mutableStateOf(entry.notes ?: "") }
     var committedExerciseNotes by remember(entry.id) { mutableStateOf(entry.notes ?: "") }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
-    var isPreviewingLastSession by remember { mutableStateOf(false) }
-    var lastSessionPreview by remember { mutableStateOf<ChironRepository.LastSessionPreview?>(null) }
-    var lastSessionSupersetPreview by remember { mutableStateOf<ChironRepository.LastSessionSupersetPreview?>(null) }
+    var isPreviewingLastSession by remember(entry.exerciseId, workoutId) { mutableStateOf(false) }
+    var lastSessionPreview by remember(viewModel, entry.exerciseId, workoutId) {
+        mutableStateOf<ChironRepository.LastSessionPreview?>(null)
+    }
+    var lastSessionSupersetPreview by remember(viewModel, entry.exerciseId, workoutId) {
+        mutableStateOf<ChironRepository.LastSessionSupersetPreview?>(null)
+    }
 
-    LaunchedEffect(entry.exerciseId) {
+    LaunchedEffect(viewModel, entry.exerciseId) {
         exercise = viewModel.getExerciseById(entry.exerciseId)
     }
 
-    LaunchedEffect(entry.exerciseId, workoutId) {
+    LaunchedEffect(viewModel, entry.exerciseId, workoutId) {
         val (solo, superset) = viewModel.getLastSessionCombinedPreview(entry.exerciseId, workoutId)
         lastSessionSupersetPreview = superset
         lastSessionPreview = solo

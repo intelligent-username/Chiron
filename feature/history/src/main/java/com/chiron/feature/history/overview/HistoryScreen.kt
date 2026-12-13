@@ -1,8 +1,8 @@
 package com.chiron.feature.history
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,26 +51,46 @@ import androidx.compose.ui.unit.dp
 import com.chiron.core.model.WorkoutSession
 import com.chiron.core.ui.theme.SolidSlate
 import com.chiron.core.ui.theme.ThinOutline
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val WorkoutHeaderAnimationMillis = 180
+
+internal class WorkoutHeaderTransition(
+    val workoutId: Long,
+    val origins: Map<String, Offset>
+) {
+    // Each opening starts at its origin immediately, including rapid reopen/cancel cases.
+    val progress = Animatable(0f)
+    val layoutReady = CompletableDeferred<Unit>()
+}
 
 internal class WorkoutHeaderMotion {
     private val positions = mutableMapOf<Pair<Long, String>, Offset>()
     private val creationPositions = mutableMapOf<String, Offset>()
-    private var creationPending = false
-    var workoutId by mutableStateOf<Long?>(null)
-    val origins = mutableMapOf<String, Offset>()
-    val progress = Animatable(1f)
+    private var creationOrigins by mutableStateOf<Map<String, Offset>?>(null)
+    var transition by mutableStateOf<WorkoutHeaderTransition?>(null)
+        private set
+    var hiddenPreviewId by mutableStateOf<Long?>(null)
+        private set
 
     fun capture(id: Long, part: String, position: Offset) {
         positions[id to part] = position
     }
 
+    fun release(id: Long, part: String) {
+        positions.remove(id to part)
+    }
+
     fun begin(id: Long) {
-        creationPending = false
-        origins.clear()
-        listOf("title", "date", "location", "volume").forEach { part ->
-            positions[id to part]?.let { origins[part] = it }
+        creationOrigins = null
+        val origins = buildMap {
+            listOf("title", "date", "location", "volume").forEach { part ->
+                positions[id to part]?.let { put(part, it) }
+            }
         }
-        workoutId = id
+        hiddenPreviewId = id
+        transition = origins.takeIf { it.isNotEmpty() }?.let { WorkoutHeaderTransition(id, it) }
     }
 
     fun captureCreation(part: String, position: Offset) {
@@ -77,21 +98,32 @@ internal class WorkoutHeaderMotion {
     }
 
     fun prepareCreation() {
-        origins.clear()
-        origins.putAll(creationPositions)
-        creationPending = origins.isNotEmpty()
+        creationOrigins = creationPositions.toMap().takeIf { it.isNotEmpty() }
+        creationPositions.clear()
     }
 
     fun beginCreated(id: Long) {
-        if (creationPending) {
-            creationPending = false
-            workoutId = id
-        }
+        val origins = creationOrigins ?: return
+        creationOrigins = null
+        transition = WorkoutHeaderTransition(id, origins)
     }
 
     fun clearCreation() {
-        creationPending = false
+        creationOrigins = null
         creationPositions.clear()
+    }
+
+    fun isOpening(id: Long): Boolean = transition?.workoutId == id || creationOrigins != null
+
+    fun finish(expected: WorkoutHeaderTransition) {
+        // A cancelled coroutine must not clear the next opening's animation.
+        if (transition === expected) transition = null
+    }
+
+    fun cancel() {
+        transition = null
+        hiddenPreviewId = null
+        clearCreation()
     }
 }
 
@@ -100,7 +132,14 @@ internal val LocalWorkoutHeaderMotion = staticCompositionLocalOf<WorkoutHeaderMo
 @Composable
 internal fun Modifier.workoutPreviewAnchor(id: Long, part: String): Modifier {
     val motion = LocalWorkoutHeaderMotion.current ?: return this
+    DisposableEffect(motion, id, part) {
+        onDispose { motion.release(id, part) }
+    }
     return onGloballyPositioned { motion.capture(id, part, it.positionOnScreen()) }
+        .graphicsLayer {
+            // Keep the outgoing card, but draw each moving header part only once.
+            alpha = if (motion.hiddenPreviewId == id) 0f else 1f
+        }
 }
 
 @Composable
@@ -112,13 +151,24 @@ internal fun Modifier.workoutCreationAnchor(part: String): Modifier {
 @Composable
 internal fun Modifier.workoutDetailAnchor(id: Long, part: String): Modifier {
     val motion = LocalWorkoutHeaderMotion.current ?: return this
-    var destination by remember(id, part) { mutableStateOf<Offset?>(null) }
-    return onGloballyPositioned { destination = it.positionOnScreen() }
+    val transition = motion.transition?.takeIf { it.workoutId == id } ?: return this
+    val start = transition.origins[part] ?: return this
+    var destination by remember(transition, part) { mutableStateOf<Offset?>(null) }
+    return onGloballyPositioned {
+        // Screen coordinates include graphicsLayer translation. Capture the untransformed
+        // destination once; feeding later positions back here creates a frame-by-frame loop.
+        if (destination == null) {
+            val position = it.positionOnScreen()
+            if (position.x.isFinite() && position.y.isFinite()) {
+                destination = position
+                transition.layoutReady.complete(Unit)
+            }
+        }
+    }
         .graphicsLayer {
-            val start = motion.origins[part]
             val end = destination
-            if (motion.workoutId == id && start != null && end != null) {
-                val remaining = 1f - motion.progress.value
+            if (end != null) {
+                val remaining = 1f - transition.progress.value
                 translationX = (start.x - end.x) * remaining
                 translationY = (start.y - end.y) * remaining
             }
@@ -149,25 +199,37 @@ fun HistoryScreen(
     val targetAvailable = target != Long.MIN_VALUE &&
         (state.workouts.any { it.id == target } || state.archivedWorkouts.any { it.id == target })
     LaunchedEffect(target, targetAvailable) {
-        if (targetAvailable) headerMotion.beginCreated(target)
+        if (target == Long.MIN_VALUE) headerMotion.cancel()
+        else if (targetAvailable) headerMotion.beginCreated(target)
     }
-    LaunchedEffect(target, targetAvailable, headerMotion.workoutId) {
-        if (!targetAvailable || target != headerMotion.workoutId) return@LaunchedEffect
-        headerMotion.progress.snapTo(0f)
-        withFrameNanos { }
-        headerMotion.progress.animateTo(1f, tween(180))
-        headerMotion.workoutId = null
+    val transition = headerMotion.transition
+    LaunchedEffect(target, targetAvailable, transition) {
+        if (transition == null) return@LaunchedEffect
+        try {
+            if (!targetAvailable || target != transition.workoutId) return@LaunchedEffect
+            // A missing/offscreen header must never leave the editor waiting indefinitely.
+            val ready = withTimeoutOrNull(WorkoutHeaderAnimationMillis.toLong()) {
+                transition.layoutReady.await()
+            }
+            if (ready != null) {
+                withFrameNanos { }
+                transition.progress.animateTo(1f, tween(WorkoutHeaderAnimationMillis))
+            }
+        } finally {
+            headerMotion.finish(transition)
+        }
     }
 
     CompositionLocalProvider(LocalWorkoutHeaderMotion provides headerMotion) {
     Crossfade(
         targetState = target,
-        animationSpec = tween(180),
+        animationSpec = tween(WorkoutHeaderAnimationMillis),
         modifier = modifier.fillMaxSize(),
         label = "history-workout"
     ) { shownId ->
         if (shownId != Long.MIN_VALUE) {
-            val workout = (state.workouts + state.archivedWorkouts).find { it.id == shownId }
+            val workout = state.workouts.find { it.id == shownId }
+                ?: state.archivedWorkouts.find { it.id == shownId }
             if (workout != null) {
                 key(shownId) {
                     WorkoutEditor(
