@@ -164,32 +164,37 @@ private fun readSafety(values: Map<String, String>, recoveryOnly: Boolean = fals
         count == 0 || links?.sourceRevision != foodRevisionId(current))
 }
 
-private fun readable(raw: RawHistory): Boolean = try {
-    parseCurrent(raw)
-    true
-} catch (_: Exception) {
-    false
-}
-
-private fun restorableRevision(raw: RawHistory, state: SafetyState): Boolean = try {
-    val parsed = parseCurrent(raw)
-    restoreProjection(parsed, raw, listOf(state.links), state.ambiguousLegacy)
-    true
-} catch (_: IllegalArgumentException) {
-    false
-} catch (_: org.json.JSONException) {
-    false
+private fun restorableRevision(raw: RawHistory, state: SafetyState): Boolean {
+    val parsed = try {
+        parseCurrent(raw)
+    } catch (_: Exception) {
+        return false
+    }
+    return try {
+        restoreProjection(parsed, raw, listOf(state.links), state.ambiguousLegacy)
+        true
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: org.json.JSONException) {
+        false
+    }
 }
 
 private fun summaries(state: SafetyState): List<FoodRevisionSummary> {
     val currentId = foodRevisionId(state.current)
     val revisions = state.archive.revisions.toMutableMap()
     revisions[currentId] = state.current
+    val originsByRevision = mutableMapOf<String, MutableSet<String>>()
+    state.archive.events.values.forEach { event ->
+        originsByRevision.getOrPut(event.before) { mutableSetOf() }.add(event.kind)
+        originsByRevision.getOrPut(event.after) { mutableSetOf() }.add(event.kind)
+    }
+    state.archive.snapshots.values.forEach { snapshot ->
+        originsByRevision.getOrPut(snapshot.revision) { mutableSetOf() }.add(snapshot.origin)
+    }
     return revisions.map { (id, raw) ->
-        val origins = state.archive.events.values.filter { it.before == id || it.after == id }
-            .map { it.kind }.plus(state.archive.snapshots.values.filter { it.revision == id }.map { it.origin })
-            .distinct().sorted()
-        val restorable = readable(raw) && restorableRevision(raw, state)
+        val origins = originsByRevision[id].orEmpty().sorted()
+        val restorable = restorableRevision(raw, state)
         FoodRevisionSummary(id, id == state.baseline, id == currentId, raw.present,
             restorable, origins, raw.raw)
     }
@@ -223,6 +228,8 @@ private fun captureSnapshots(archive: SafetyArchive, history: CalorieHistory) {
 
 private fun stageUpgrade(values: MutableMap<String, String>, token: String): SafetyState {
     val state = readSafety(values)
+    // Already-upgraded data has passed the same validation; no metadata changed to re-read.
+    if (!state.needsUpgrade) return state
     val archive = state.archive
     val currentId = archive.addRevision(state.current)
     captureSnapshots(archive, parseCurrent(state.current))

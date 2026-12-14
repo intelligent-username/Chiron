@@ -10,8 +10,11 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -178,9 +181,11 @@ class UserSettingsRepository(private val context: Context) {
 
     suspend fun ensureFoodSafety() = applyFoodCommand(FoodCommand.Upgrade)
 
-    val calorieStorageFlow: Flow<FoodReadState> = context.dataStore.data.map {
-        inspectFoodState(foodValues(it))
-    }
+    val calorieStorageFlow: Flow<FoodReadState> = context.dataStore.data
+        .map(::foodValues)
+        .distinctUntilChanged()
+        .map(::inspectFoodState)
+        .flowOn(Dispatchers.Default)
 
     val calorieHistoryFlow: Flow<CalorieHistory> = calorieStorageFlow.map { state ->
         check(state.error == null && state.history != null) { state.error ?: "Food history unavailable" }

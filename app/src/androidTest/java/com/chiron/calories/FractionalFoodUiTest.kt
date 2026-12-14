@@ -1,7 +1,12 @@
 package com.chiron.calories
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -16,9 +21,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import com.chiron.core.common.CalorieEditorSave
 import com.chiron.core.common.CalorieEntry
 import com.chiron.core.common.CalorieHistory
+import com.chiron.core.common.CalorieTarget
 import com.chiron.core.common.FoodReadState
 import com.chiron.feature.timer.BodyweightUiState
 import com.chiron.feature.timer.CalorieScreen
@@ -73,6 +81,49 @@ class FractionalFoodUiTest {
         click("Edit")
     }
 
+    private fun assertNumberFits(text: String) {
+        val nodes = compose.onAllNodesWithText(text, useUnmergedTree = true)
+        val count = nodes.fetchSemanticsNodes().size
+        assertTrue("Expected the complete number: $text", count > 0)
+        repeat(count) { index ->
+            nodes[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action ->
+                val layouts = mutableListOf<TextLayoutResult>()
+                assertTrue(action(layouts))
+                assertTrue(layouts.isNotEmpty())
+                layouts.forEach {
+                    assertTrue("Number must not be clipped or ellipsized", !it.hasVisualOverflow)
+                    assertTrue("Number must remain readable", it.layoutInput.style.fontSize.value >= 14f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun nutritionFractionFitsWithoutEllipsis() {
+        val today = LocalDate.now()
+        val history = CalorieHistory(
+            entries = listOf(CalorieEntry("entry", today, "Food", 2833.3, 109.3, 1.0)),
+            targets = listOf(CalorieTarget(today, 2800.0, 150.0))
+        )
+        compose.setContent { Box(Modifier.width(320.dp)) { Screen(history) } }
+        assertNumberFits("%.1f".format(2833.3))
+        assertNumberFits("2800")
+    }
+
+    @Test
+    fun enormousNutritionFractionsWrapAtReadableSize() {
+        val today = LocalDate.now()
+        val current = 1e100
+        val goal = 2e100
+        val history = CalorieHistory(
+            entries = listOf(CalorieEntry("entry", today, "Food", current, 109.3, 1.0)),
+            targets = listOf(CalorieTarget(today, goal, 150.0))
+        )
+        compose.setContent { Box(Modifier.width(320.dp)) { Screen(history) } }
+        assertNumberFits("%.1f".format(current))
+        assertNumberFits("/ ${"%.1f".format(goal)}")
+    }
+
     @Test
     fun fractionalEntrySurvivesRecreationAndSavesExactly() {
         val restoration = StateRestorationTester(compose)
@@ -81,9 +132,9 @@ class FractionalFoodUiTest {
         enter("Name (optional)", "Oats")
         enter("Calories per serving", "100")
         enter("Protein per serving (g)", "4")
-        enter("Servings", "1.25")
+        enter("Number of servings", "1.25")
         restoration.emulateSavedInstanceStateRestore()
-        field("Servings").assert(hasText("1.25"))
+        field("Number of servings").assert(hasText("1.25"))
         click("Save")
         compose.runOnIdle {
             val entry = requests.single().entries.single()

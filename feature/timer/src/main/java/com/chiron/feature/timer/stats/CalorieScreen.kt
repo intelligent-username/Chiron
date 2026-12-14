@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,6 +80,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.chiron.core.common.CalorieEntry
@@ -237,16 +238,37 @@ fun CalorieScreen(
                 key("nutrition-summary") {
                     val dailyEntries = history.entries.filter { it.date == date }
                     val dailyTarget = target
-                    Box(Modifier.fillMaxWidth()) {
-                        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, top = 32.dp, end = 8.dp, bottom = 8.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Daily nutrition", modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            IconButton(onClick = { showMenu = true }) {
+                                Icon(Icons.Default.Settings, "Calorie settings", Modifier.size(18.dp))
+                            }
+                        }
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp)) {
+                            val calories = dailyEntries.sumOf { it.calories }
+                            val protein = dailyEntries.sumOf { it.protein }
+                            val shownCalories = if (calories.toFloat().isFinite()) statsPresentedNumber(calories, "kcal") else calories
+                            val shownProtein = if (protein.toFloat().isFinite()) statsPresentedNumber(protein, "g") else protein
+                            val sideBySide = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.2f
+                            val cellWidth = if (sideBySide) (maxWidth - 12.dp) / 2 else maxWidth
+                            val numberLayout = nutritionValueLayout(
+                                listOf(shownCalories to dailyTarget?.calories, shownProtein to dailyTarget?.protein),
+                                cellWidth - 16.dp
+                            )
                             val calorieTotal: @Composable () -> Unit = {
-                                NutritionTotal("Calories (kcal)", dailyEntries.sumOf { it.calories }, dailyTarget?.calories, "kcal", true)
+                                NutritionTotal("Calories (kcal)", calories, shownCalories, dailyTarget?.calories, numberLayout)
                             }
                             val proteinTotal: @Composable () -> Unit = {
-                                NutritionTotal("Protein (g)", dailyEntries.sumOf { it.protein }, dailyTarget?.protein, "g", true)
+                                NutritionTotal("Protein (g)", protein, shownProtein, dailyTarget?.protein, numberLayout)
                             }
-                            if (maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.2f) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (sideBySide) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Column(Modifier.weight(1f)) { calorieTotal() }
                                     Column(Modifier.weight(1f)) { proteinTotal() }
                                 }
@@ -257,10 +279,6 @@ fun CalorieScreen(
                                 }
                             }
                         }
-                          IconButton(onClick = { showMenu = true }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
-                              Icon(Icons.Default.Settings, "Calorie settings",
-                                  Modifier.size(18.dp).offset(x = 10.dp, y = (-10).dp))
-                         }
                     }
                 }
             }
@@ -597,10 +615,38 @@ private fun NutritionSettingsAction(
 }
 
 @Composable
+private fun nutritionValueLayout(values: List<Pair<Double, Double?>>, width: Dp): NutritionValueLayout {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val baseStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = MonospaceFamily)
+    val available = with(density) { (width - 8.dp).toPx() }.coerceAtLeast(1f)
+    val parts = values.map { (current, target) ->
+        listOfNotNull(formatCalorieNumber(current), target?.takeIf { it > 0 }?.let { "/ ${formatCalorieNumber(it)}" })
+    }
+    fun widthOf(text: String) =
+        measurer.measure(text, style = baseStyle, softWrap = false, maxLines = 1).size.width
+    val rowWidth = parts.maxOf { row -> row.sumOf(::widthOf) }.coerceAtLeast(1)
+    val rowSize = baseStyle.fontSize.value * (available / rowWidth).coerceAtMost(1f)
+    val stacked = rowSize < 14f && parts.any { it.size > 1 }
+    val naturalWidth = if (stacked) parts.flatten().maxOf(::widthOf).coerceAtLeast(1) else rowWidth
+    val size = (baseStyle.fontSize.value * (available / naturalWidth).coerceAtMost(1f)).coerceAtLeast(14f)
+    val style = baseStyle.copy(fontSize = size.sp, lineHeight = (size * 1.25f).sp)
+    val pixelWidth = with(density) { width.roundToPx() }.coerceAtLeast(1)
+    val height = parts.maxOf { row ->
+        if (stacked) row.sumOf {
+            measurer.measure(it, style = style, constraints = Constraints(maxWidth = pixelWidth)).size.height
+        } else measurer.measure(row.joinToString(" "), style = style,
+            constraints = Constraints(maxWidth = pixelWidth)).size.height
+    }
+    return NutritionValueLayout(style, stacked, with(density) { height.toDp() } + if (stacked) 4.dp else 0.dp)
+}
+
+private data class NutritionValueLayout(val style: TextStyle, val stacked: Boolean, val height: Dp)
+
+@Composable
 private fun NutritionTotal(
-    label: String, value: Double, target: Double?, unit: String, prominent: Boolean
+    label: String, value: Double, shownValue: Double, target: Double?, layout: NutritionValueLayout
 ) {
-    val shownValue = statsPresentedNumber(value, unit)
     val currentText = formatCalorieNumber(shownValue)
     val goal = target?.takeIf { it > 0 }
     val rawFraction = goal?.let { (value / it).toFloat() } ?: 0f
@@ -610,8 +656,7 @@ private fun NutritionTotal(
         label = "nutritionProgress"
     )
     val excess = (rawFraction - 1f).coerceIn(0f, 1f)
-    val valueStyle = (if (prominent) MaterialTheme.typography.titleLarge
-        else MaterialTheme.typography.titleMedium).copy(fontFamily = MonospaceFamily)
+    val valueStyle = layout.style
     val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     val fillColor = if (excess > 0f) {
         MaterialTheme.colorScheme.error.copy(alpha = 0.4f + 0.6f * excess)
@@ -643,7 +688,7 @@ private fun NutritionTotal(
         Modifier.fillMaxWidth()
     }
     Column(
-        modifier = cellModifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        modifier = cellModifier.padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
@@ -654,28 +699,25 @@ private fun NutritionTotal(
             overflow = TextOverflow.Ellipsis
         )
         val goalText = goal?.let(::formatCalorieNumber)
-        val textMeasurer = rememberTextMeasurer()
-        val density = LocalDensity.current
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val parts = if (goalText != null) listOf(currentText, "/", goalText) else listOf(currentText)
-            val naturalWidth = parts.sumOf {
-                textMeasurer.measure(it, style = valueStyle, softWrap = false, maxLines = 1).size.width
+        Box(Modifier.fillMaxWidth().heightIn(min = layout.height)) {
+          if (layout.stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedValueText(currentText, currentColor, valueStyle, allowWrap = true)
+                if (goalText != null) OutlinedValueText("/ $goalText", goalColor, valueStyle, allowWrap = true)
             }
-            // Fit the entire row together instead of truncating independently weighted numbers.
-            val availableWidth = with(density) { (maxWidth - 8.dp).toPx() }.coerceAtLeast(1f)
-            val scale = (availableWidth / naturalWidth.coerceAtLeast(1)).coerceAtMost(1f)
-            val fittedStyle = valueStyle.copy(fontSize = valueStyle.fontSize * scale)
+          } else if (goalText == null) {
+            OutlinedValueText(currentText, currentColor, valueStyle, allowWrap = true)
+          } else {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedValueText(currentText, currentColor, fittedStyle)
-                if (goalText != null) {
-                    OutlinedValueText("/", slashColor, fittedStyle)
-                    OutlinedValueText(goalText, goalColor, fittedStyle, textAlign = TextAlign.End)
-                }
+                OutlinedValueText(currentText, currentColor, valueStyle)
+                OutlinedValueText("/", slashColor, valueStyle)
+                OutlinedValueText(goalText, goalColor, valueStyle)
             }
+          }
         }
     }
 }
@@ -686,7 +728,8 @@ private fun OutlinedValueText(
     color: Color,
     style: TextStyle,
     modifier: Modifier = Modifier,
-    textAlign: TextAlign? = null
+    textAlign: TextAlign? = null,
+    allowWrap: Boolean = false
 ) {
     val outlineStyle = style.copy(
         color = if (color.luminance() < 0.5f) Color.White else Color.Black,
@@ -697,16 +740,16 @@ private fun OutlinedValueText(
             text,
             style = outlineStyle,
             textAlign = textAlign,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = if (allowWrap) Int.MAX_VALUE else 1,
+            softWrap = allowWrap,
             overflow = TextOverflow.Clip
         )
         Text(
             text,
             style = style.copy(color = color),
             textAlign = textAlign,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = if (allowWrap) Int.MAX_VALUE else 1,
+            softWrap = allowWrap,
             overflow = TextOverflow.Clip
         )
     }

@@ -95,7 +95,9 @@ class CalorieStorageSafetyTest {
         }
         val restored = restore(changed, baseline.id)
         assertTrue(restored.containsKey(LEGACY_HISTORY_KEY))
-        assertEquals(CalorieHistory(), CalorieHistory.parse(restored.getValue(LEGACY_HISTORY_KEY)))
+        // Restoring the absent legacy baseline uses the compatible, pre-archive empty payload.
+        assertEquals(CalorieHistory(archiveStatusExplicit = false),
+            CalorieHistory.parse(restored.getValue(LEGACY_HISTORY_KEY)))
         assertEquals(first[SAFETY_BASELINE_KEY], restored[SAFETY_BASELINE_KEY])
     }
 

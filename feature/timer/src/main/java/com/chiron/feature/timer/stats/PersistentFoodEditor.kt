@@ -1,5 +1,7 @@
 package com.chiron.feature.timer
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -9,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -177,9 +181,11 @@ internal fun PersistentFoodEditor(
                 Text("Review latest data")
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
-            TextButton(enabled = !saving && !stale, onClick = {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium,
+                onClick = onDismiss, enabled = !saving) { Text("Cancel") }
+            Button(modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.medium,
+                enabled = !saving && !stale, onClick = {
                 val retained = detailDrafts.chunked(8).firstOrNull()
                 val unresolved = session.rows.firstOrNull { needsFoodChoice(it, history) }
                 val archivedEdit = session.rows.firstOrNull { changesArchivedFood(it, history) }
@@ -210,12 +216,13 @@ internal fun PersistentFoodEditor(
                         ?: packRow(unresolved)
                     stage = "choose"; onDetailsOpened()
                 } else {
-                val request = runCatching {
-                    val originals = CalorieHistory.parse(sourceJson).entries.associateBy { it.id }
+                 val request = runCatching {
+                    val originalEntries = CalorieHistory.parse(sourceJson).entries
+                    val originals = originalEntries.associateBy { it.id }
                     CalorieEditorSave(session.rows.map { it.entry(session.date, originals[it.id]) }, session.originalIds,
                         session.rows.mapNotNull { row -> row.detailsMode?.let {
                             CalorieFoodEdit(row.id, it, row.foodId, it == FoodEditMode.OverwriteExisting)
-                        } }, if (session.originalIds != null) CalorieHistory.parse(sourceJson).entries else null,
+                        } }, if (session.originalIds != null) originalEntries else null,
                         expectedStorageToken = session.storageToken)
                 }
                 request.onFailure { message = it.message ?: "Check calories, protein and servings."; onImmediateMessage() }
@@ -406,14 +413,34 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
     OutlinedTextField(row.description, { onChange(row.copy(description = it, detailsMode = null)) }, enabled = enabled,
         label = { Text("Description (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
-    OutlinedTextField(row.calories, { onChange(row.copy(calories = it, detailsMode = null)) }, enabled = enabled,
-        label = { Text("Calories per serving") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-    OutlinedTextField(row.protein, { onChange(row.copy(protein = it, detailsMode = null)) }, enabled = enabled,
-        label = { Text("Protein per serving (g)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = maxWidth >= 260.dp && LocalDensity.current.fontScale <= 1.3f
+        val caloriesField: @Composable (Modifier) -> Unit = { modifier ->
+            OutlinedTextField(row.calories, { onChange(row.copy(calories = it, detailsMode = null)) }, enabled = enabled,
+                label = { Text("Calories per serving", maxLines = 2) },
+                singleLine = true, modifier = modifier,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        }
+        val proteinField: @Composable (Modifier) -> Unit = { modifier ->
+            OutlinedTextField(row.protein, { onChange(row.copy(protein = it, detailsMode = null)) }, enabled = enabled,
+                label = { Text("Protein per serving (g)", maxLines = 2) },
+                singleLine = true, modifier = modifier,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+        }
+        if (columns) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                caloriesField(Modifier.weight(1f))
+                proteinField(Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                caloriesField(Modifier.fillMaxWidth())
+                proteinField(Modifier.fillMaxWidth())
+            }
+        }
+    }
     if (includeServings) OutlinedTextField(row.servings, { onChange(row.copy(servings = it)) }, enabled = enabled,
-        label = { Text("Servings") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        label = { Text("Number of servings") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
     if (includeServings && row.servings.toDoubleOrNull() == 0.0) {
         Text("Enter at least 0.01 servings or remove this row.",
@@ -453,6 +480,19 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
     history: CalorieHistory, onChange: (FoodDraft) -> Unit, onStage: (String) -> Unit,
     onApply: (FoodDraft) -> Unit, onDismiss: (Boolean) -> Unit) {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var visibleStage by remember { mutableStateOf(stage) }
+    val confirmationMotion = remember { Animatable(1f) }
+    LaunchedEffect(stage) {
+        if (visibleStage == "warning" && stage == "confirm") {
+            confirmationMotion.animateTo(0f, tween(90))
+            visibleStage = stage
+            confirmationMotion.animateTo(1f, tween(130))
+        } else {
+            visibleStage = stage
+            confirmationMotion.snapTo(1f)
+        }
+    }
+    val transitioning = visibleStage != stage || confirmationMotion.isRunning
     val collision = foodNameKey(row.name).isNotEmpty() && history.entries.any {
         it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == foodNameKey(row.name)
     }
@@ -461,13 +501,19 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            modifier = Modifier.padding(24.dp).widthIn(max = 480.dp).fillMaxWidth().imePadding(),
+            modifier = Modifier.padding(24.dp).widthIn(max = 480.dp).fillMaxWidth().imePadding()
+                .graphicsLayer {
+                    val fraction = confirmationMotion.value
+                    scaleX = 0.96f + 0.04f * fraction
+                    scaleY = scaleX
+                    alpha = fraction
+                },
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
           Column(Modifier.heightIn(max = 640.dp)) {
             Text(
-                when (stage) {
+                when (visibleStage) {
                     "warning" -> "Overwrite existing food"
                     "confirm" -> "Confirm overwrite"
                     "choose" -> "Save food changes"
@@ -484,8 +530,12 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                     .verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                when (stage) {
+                when (visibleStage) {
                     "warning", "confirm" -> {
+                        if (visibleStage == "confirm") {
+                            Text("Double-check these changes before overwriting linked history.",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -504,18 +554,13 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                         Text("Dates and servings stay unchanged.",
                             style = MaterialTheme.typography.bodyMedium)
                         Text(row.name, style = MaterialTheme.typography.titleMedium)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Calories / serving", style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(row.calories, style = MaterialTheme.typography.titleMedium)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text("Protein / serving (g)", style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(row.protein, style = MaterialTheme.typography.titleMedium)
-                            }
+                        val linked = remember(history, row.foodId) {
+                            history.entries.filter { it.foodId == row.foodId }
                         }
+                        FoodNutritionChange("Calories per serving (kcal)",
+                            linked.map { it.caloriesPerServing }, row.calories)
+                        FoodNutritionChange("Protein per serving (g)",
+                            linked.map { it.proteinPerServing }, row.protein)
                     }
                     "choose" -> {
                         Text("Choose how these changes affect your saved food and history.",
@@ -576,31 +621,46 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                         if (stage == "add") history else CalorieHistory(), onChange)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                TextButton(enabled = !transitioning, onClick = { onDismiss(true) }) {
+                    Text("Discard changes", color = MaterialTheme.colorScheme.error)
+                }
             }
             HorizontalDivider()
-            Column(Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (stage) {
+            Row(Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              OutlinedButton(
+                  modifier = Modifier.weight(1f),
+                  enabled = !transitioning,
+                  shape = MaterialTheme.shapes.medium,
+                  onClick = { onDismiss(false) }
+              ) { Text("Cancel") }
+              if (visibleStage != "choose") Box(Modifier.weight(1f)) {
+              when (visibleStage) {
                 "warning" -> Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !transitioning,
                     shape = MaterialTheme.shapes.medium,
                     onClick = { onStage("confirm") }) { Text("Continue") }
                 "confirm" -> Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !transitioning,
                     shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError),
                     onClick = { onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting)) }) { Text("Overwrite") }
                 "archived" -> Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !transitioning,
                     shape = MaterialTheme.shapes.medium, onClick = {
                     val original = archivedOriginal(row, history)
                     if (original == null) error = "Food changed. Reopen the editor."
                     else onApply(restoreArchivedDetails(row, original))
-                }) { Text("Restore original details") }
+                }) { Text("Restore details") }
                 "select" -> Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !transitioning,
                     shape = MaterialTheme.shapes.medium,
                     onClick = { onStage("edit") }) { Text("Edit name") }
                 "choose" -> Unit
                 else -> Button(modifier = Modifier.fillMaxWidth(),
+                    enabled = !transitioning,
                     shape = MaterialTheme.shapes.medium, onClick = {
                     val original = history.entries.firstOrNull { it.id == row.id }
                     val valid = runCatching { row.entry(session.date, original) }
@@ -612,14 +672,32 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                         }
                 }) { Text("Done") }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(true) }) { Text("Discard changes") }
-                TextButton(modifier = Modifier.weight(1f),
-                    onClick = { onDismiss(false) }) { Text("Cancel") }
-            }
+              }
             }
           }
+        }
+    }
+}
+
+@Composable
+private fun FoodNutritionChange(label: String, before: List<Double>, after: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Before", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(before.distinct().sorted().joinToString(", ", transform = ::formatCalorieNumber)
+                    .ifEmpty { "Unavailable" }, style = MaterialTheme.typography.bodyLarge)
+            }
+            Text("→", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text("After", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(after.toDoubleOrNull()?.let(::formatCalorieNumber) ?: after,
+                    style = MaterialTheme.typography.bodyLarge)
+            }
         }
     }
 }
