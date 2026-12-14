@@ -13,6 +13,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.chiron.core.common.*
 import java.time.LocalDate
 import java.util.Locale
@@ -454,25 +456,119 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
     val collision = foodNameKey(row.name).isNotEmpty() && history.entries.any {
         it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == foodNameKey(row.name)
     }
-    AlertDialog(onDismissRequest = { onDismiss(false) },
-        title = { Text(when (stage) { "warning" -> "Overwrite existing food"; "confirm" -> "Are you sure?"; else -> "Edit food" }) },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Dialog(
+        onDismissRequest = { onDismiss(false) },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.padding(24.dp).widthIn(max = 480.dp).fillMaxWidth().imePadding(),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+          Column(Modifier.heightIn(max = 640.dp)) {
+            Text(
                 when (stage) {
-                    "warning", "confirm" -> Text("This changes calories or protein per serving in all ${history.entries.count { it.foodId == row.foodId }} linked historical logs and can change their totals. Dates and servings stay unchanged.")
-                    "choose" -> Text("Choose how to save these food changes.")
+                    "warning" -> "Overwrite existing food"
+                    "confirm" -> "Confirm overwrite"
+                    "choose" -> "Save food changes"
+                    "select" -> "Choose a food"
+                    "add" -> "Add food"
+                    else -> "Edit food"
+                },
+                modifier = Modifier.padding(24.dp),
+                style = MaterialTheme.typography.headlineSmall
+            )
+            HorizontalDivider()
+            Column(
+                Modifier.weight(1f, fill = false).fillMaxWidth()
+                    .verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (stage) {
+                    "warning", "confirm" -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            shape = MaterialTheme.shapes.medium
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "${history.entries.count { it.foodId == row.foodId }} linked historical logs",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text("Their calories or protein per serving will change, which can change historical totals.",
+                                    style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        Text("Dates and servings stay unchanged.",
+                            style = MaterialTheme.typography.bodyMedium)
+                        Text(row.name, style = MaterialTheme.typography.titleMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Calories / serving", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(row.calories, style = MaterialTheme.typography.titleMedium)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("Protein / serving (g)", style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(row.protein, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                    }
+                    "choose" -> {
+                        Text("Choose how these changes affect your saved food and history.",
+                            style = MaterialTheme.typography.bodyMedium)
+                        FoodSaveOption("Use a new name", "Save as a separate food.", onClick = {
+                            if (collision) error = "Name already exists. Rename this food."
+                            else onApply(row.copy(detailsMode = FoodEditMode.CreateNew))
+                        })
+                        if (row.foodId != null) FoodSaveOption(
+                            "Archive and create new version", "Keep past logs unchanged and start a new version.",
+                            onClick = {
+                                val source = history.entries.firstOrNull { it.foodId == row.foodId }
+                                if (source == null || row.name.trim() != source.name) error = "Keep the selected food name to archive it."
+                                else onApply(row.copy(detailsMode = FoodEditMode.ArchiveAndCreate))
+                            }
+                        )
+                        if (row.foodId != null) FoodSaveOption(
+                            "Change linked history", "Update this food across its linked historical logs.",
+                            destructive = true, onClick = {
+                                val key = foodNameKey(row.name)
+                                val source = history.entries.firstOrNull { it.foodId == row.foodId }
+                                if (source == null || row.name.trim() != source.name || key.isEmpty() || history.entries.any {
+                                        it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == key && it.foodId != row.foodId })
+                                    error = "Choose a unique, nonempty name before overwriting."
+                                else {
+                                    error = null
+                                    val changesNutrition = runCatching {
+                                        !sameFoodNutrition(source, row.entry(session.date, source))
+                                    }.getOrDefault(true)
+                                    if (changesNutrition) onStage("warning")
+                                    else onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting))
+                                }
+                            }
+                        )
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            onClick = { error = null; onStage("edit") }
+                        ) { Text("Edit details") }
+                    }
                     "select" -> {
                         Text("Several active foods share this name. Select the version to review.")
                         activeNameMatches(row.name, history).forEach { food ->
-                            TextButton(onClick = {
+                            FoodSaveOption(
+                                food.name,
+                                "${food.caloriesPerServing} kcal · ${food.proteinPerServing} g protein per serving" +
+                                    food.description.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty(),
+                                onClick = {
                                 val linked = linkTypedFood(row, food)
                                 onChange(linked)
                                 if (needsFoodChoice(linked, history)) onStage("choose")
                                 else onApply(linked)
-                            }) {
-                                Text("${food.name} · ${food.caloriesPerServing} kcal · ${food.proteinPerServing} g · ${food.description}")
-                            }
+                            })
                         }
                     }
                     "archived" -> Text("This food is archived. Restore its original details to edit servings, or unarchive it in Manage foods before changing details.")
@@ -481,45 +577,31 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        },
-        confirmButton = {
+            HorizontalDivider()
+            Column(Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (stage) {
-                "warning" -> TextButton(onClick = { onStage("confirm") }) { Text("Continue") }
-                "confirm" -> TextButton(onClick = { onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting)) }) { Text("Overwrite") }
-                "archived" -> TextButton(onClick = {
+                "warning" -> Button(modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    onClick = { onStage("confirm") }) { Text("Continue") }
+                "confirm" -> Button(modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError),
+                    onClick = { onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting)) }) { Text("Overwrite") }
+                "archived" -> Button(modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium, onClick = {
                     val original = archivedOriginal(row, history)
                     if (original == null) error = "Food changed. Reopen the editor."
                     else onApply(restoreArchivedDetails(row, original))
                 }) { Text("Restore original details") }
-                "select" -> TextButton(onClick = { onStage("edit") }) { Text("Edit name") }
-                "choose" -> Column {
-                    TextButton(onClick = {
-                        if (collision) error = "Name already exists. Rename this food."
-                        else onApply(row.copy(detailsMode = FoodEditMode.CreateNew))
-                    }) { Text("Use a new name") }
-                    if (row.foodId != null) TextButton(onClick = {
-                        val source = history.entries.firstOrNull { it.foodId == row.foodId }
-                        if (source == null || row.name.trim() != source.name) error = "Keep the selected food name to archive it."
-                        else onApply(row.copy(detailsMode = FoodEditMode.ArchiveAndCreate))
-                    }) { Text("Archive and create new version") }
-                    if (row.foodId != null) TextButton(onClick = {
-                        val key = foodNameKey(row.name)
-                        val source = history.entries.firstOrNull { it.foodId == row.foodId }
-                        if (source == null || row.name.trim() != source.name || key.isEmpty() || history.entries.any {
-                                it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == key && it.foodId != row.foodId })
-                            error = "Choose a unique, nonempty name before overwriting."
-                        else {
-                            error = null
-                            val changesNutrition = runCatching {
-                                !sameFoodNutrition(source, row.entry(session.date, source))
-                            }.getOrDefault(true)
-                            if (changesNutrition) onStage("warning")
-                            else onApply(row.copy(detailsMode = FoodEditMode.OverwriteExisting))
-                        }
-                    }) { Text("Change linked history") }
-                    TextButton(onClick = { error = null; onStage("edit") }) { Text("Edit details") }
-                }
-                else -> TextButton(onClick = {
+                "select" -> Button(modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    onClick = { onStage("edit") }) { Text("Edit name") }
+                "choose" -> Unit
+                else -> Button(modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium, onClick = {
                     val original = history.entries.firstOrNull { it.id == row.id }
                     val valid = runCatching { row.entry(session.date, original) }
                     valid.onFailure { error = it.message ?: "Enter valid calories, protein and servings." }
@@ -530,11 +612,36 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                         }
                 }) { Text("Done") }
             }
-        },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { onDismiss(true) }) { Text("Discard changes") }
-                TextButton(onClick = { onDismiss(false) }) { Text("Cancel") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(modifier = Modifier.weight(1f),
+                    onClick = { onDismiss(true) }) { Text("Discard changes") }
+                TextButton(modifier = Modifier.weight(1f),
+                    onClick = { onDismiss(false) }) { Text("Cancel") }
             }
-        })
+            }
+          }
+        }
+    }
+}
+
+@Composable
+private fun FoodSaveOption(
+    title: String,
+    description: String,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    OutlinedCard(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            Text(description, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }

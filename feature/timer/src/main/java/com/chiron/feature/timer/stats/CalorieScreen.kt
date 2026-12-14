@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -652,25 +653,29 @@ private fun NutritionTotal(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (goal != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedValueText(currentText, currentColor, valueStyle, modifier = Modifier.weight(1f))
-                OutlinedValueText(
-                    "/",
-                    slashColor,
-                    valueStyle,
-                    modifier = Modifier.padding(horizontal = 2.dp)
-                )
-                OutlinedValueText(
-                    formatCalorieNumber(goal),
-                    goalColor,
-                    valueStyle,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.End
-                )
+        val goalText = goal?.let(::formatCalorieNumber)
+        val textMeasurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val parts = if (goalText != null) listOf(currentText, "/", goalText) else listOf(currentText)
+            val naturalWidth = parts.sumOf {
+                textMeasurer.measure(it, style = valueStyle, softWrap = false, maxLines = 1).size.width
             }
-        } else {
-            OutlinedValueText(currentText, currentColor, valueStyle)
+            // Fit the entire row together instead of truncating independently weighted numbers.
+            val availableWidth = with(density) { (maxWidth - 8.dp).toPx() }.coerceAtLeast(1f)
+            val scale = (availableWidth / naturalWidth.coerceAtLeast(1)).coerceAtMost(1f)
+            val fittedStyle = valueStyle.copy(fontSize = valueStyle.fontSize * scale)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedValueText(currentText, currentColor, fittedStyle)
+                if (goalText != null) {
+                    OutlinedValueText("/", slashColor, fittedStyle)
+                    OutlinedValueText(goalText, goalColor, fittedStyle, textAlign = TextAlign.End)
+                }
+            }
         }
     }
 }
@@ -687,23 +692,22 @@ private fun OutlinedValueText(
         color = if (color.luminance() < 0.5f) Color.White else Color.Black,
         drawStyle = Stroke(width = 4f, join = StrokeJoin.Round)
     )
-    val innerModifier = if (textAlign != null) Modifier.fillMaxWidth() else Modifier
     Box(modifier) {
         Text(
             text,
-            modifier = innerModifier,
             style = outlineStyle,
             textAlign = textAlign,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Clip
         )
         Text(
             text,
-            modifier = innerModifier,
             style = style.copy(color = color),
             textAlign = textAlign,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Clip
         )
     }
 }
