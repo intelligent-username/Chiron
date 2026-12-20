@@ -96,6 +96,20 @@ private fun requireAvailableName(
     }
 }
 
+private fun updateLinkedFood(
+    rows: List<CalorieEntry>, id: String, replacement: CalorieEntry,
+    archived: Set<String>, nutritionConfirmed: Boolean
+): List<CalorieEntry> {
+    val original = rows.firstOrNull { it.foodId == id }
+        ?: throw IllegalArgumentException("Food no longer exists; reopen the food list.")
+    require(foodNameKey(replacement.name).isNotEmpty()) { "Enter a food name." }
+    require(sameFoodNutrition(original, replacement) || nutritionConfirmed) {
+        "Confirm retroactive nutrition changes"
+    }
+    requireAvailableName(replacement, rows, id, archived)
+    return rows.map { if (it.foodId == id) copyDetails(it, replacement, id) else it }
+}
+
 private fun resolveNew(entry: CalorieEntry, rows: List<CalorieEntry>, archived: Set<String>): CalorieEntry {
     val key = foodNameKey(entry.name)
     if (key.isEmpty()) return entry.copy(foodId = null)
@@ -170,15 +184,8 @@ private fun applyOverwrites(history: CalorieHistory, request: CalorieEditorSave)
             "Conflicting overwrite proposals for the same food"
         }
         val replacement = details.first()
-        require(foodNameKey(replacement.name).isNotEmpty()) { "Overwrite requires a named food" }
-        val original = rows.firstOrNull { it.foodId == id }
-            ?: throw IllegalArgumentException("Food source no longer exists")
-        require(replacement.name == original.name) { "Use a new food for a different name" }
-        require(sameFoodNutrition(original, replacement) || edits.all { it.nutritionConfirmed }) {
-            "Confirm retroactive nutrition changes"
-        }
-        requireAvailableName(replacement, rows, id, history.archivedFoodIds)
-        rows = rows.map { if (it.foodId == id) copyDetails(it, replacement, id) else it }
+        rows = updateLinkedFood(rows, id, replacement, history.archivedFoodIds,
+            edits.all { it.nutritionConfirmed })
     }
     return rows
 }
@@ -205,11 +212,9 @@ private fun applyManagement(history: CalorieHistory, action: CalorieFoodManageme
     val replacement = source.copy(name = name, description = action.description ?: source.description,
         caloriesPerServing = action.caloriesPerServing ?: source.caloriesPerServing,
         proteinPerServing = action.proteinPerServing ?: source.proteinPerServing)
-    require(sameFoodNutrition(source, replacement) || action.nutritionConfirmed) {
-        "Confirm retroactive nutrition changes"
-    }
-    requireAvailableName(replacement, history.entries, id, history.archivedFoodIds)
-    return history.copy(entries = history.entries.map { if (it.foodId == id) copyDetails(it, replacement, id) else it },
+    val updated = updateLinkedFood(history.entries, id, replacement, history.archivedFoodIds,
+        action.nutritionConfirmed)
+    return history.copy(entries = updated,
         archivedFoodIds = if (unarchive) history.archivedFoodIds - id else history.archivedFoodIds,
         archiveStatusExplicit = history.archiveStatusExplicit || unarchive).also(::validateHistory)
 }

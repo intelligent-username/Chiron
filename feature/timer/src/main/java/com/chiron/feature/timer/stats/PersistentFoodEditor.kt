@@ -150,7 +150,7 @@ internal fun PersistentFoodEditor(
                     }
                 } else {
                     Text("Food ${index + 1}", style = MaterialTheme.typography.titleSmall)
-                    FoodFields(row, !saving, true, history, ::update)
+                    FoodFields(row, !saving, true, history, onChange = ::update)
                     if (session.rows.size > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(enabled = !saving, onClick = {
                             detailDrafts = detailDrafts.chunked(8).filterNot { it.firstOrNull() == row.id }.flatten()
@@ -364,13 +364,13 @@ private fun ConflictReview(session: FoodEditorSession, history: CalorieHistory, 
 
 @Composable
 private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolean,
-    history: CalorieHistory, onChange: (FoodDraft) -> Unit) {
+    history: CalorieHistory, autoCapitalizeName: Boolean = true, onChange: (FoodDraft) -> Unit) {
     var showSuggestions by remember { mutableStateOf(false) }
     var suggestionLimit by remember { mutableIntStateOf(10) }
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(row.name, {
-            onChange(row.copy(name = capitalizeFoodName(it), detailsMode = null))
+            onChange(row.copy(name = if (autoCapitalizeName) capitalizeFoodName(it) else it, detailsMode = null))
             showSuggestions = true
             suggestionLimit = 10
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
@@ -563,7 +563,7 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                             linked.map { it.proteinPerServing }, row.protein)
                     }
                     "choose" -> {
-                        Text("Choose how these changes affect your saved food and history.",
+                        Text("Choose how these changes affect your saved food and history. Then tap Save in the day editor.",
                             style = MaterialTheme.typography.bodyMedium)
                         FoodSaveOption("Use a new name", "Save as a separate food.", onClick = {
                             if (collision) error = "Name already exists. Rename this food."
@@ -578,11 +578,11 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                             }
                         )
                         if (row.foodId != null) FoodSaveOption(
-                            "Change linked history", "Update this food across its linked historical logs.",
+                            "Change linked history", "Apply these changes to this food and all its linked logs.",
                             destructive = true, onClick = {
                                 val key = foodNameKey(row.name)
                                 val source = history.entries.firstOrNull { it.foodId == row.foodId }
-                                if (source == null || row.name.trim() != source.name || key.isEmpty() || history.entries.any {
+                                if (source == null || key.isEmpty() || history.entries.any {
                                         it.foodId !in history.archivedFoodIds && foodNameKey(it.name) == key && it.foodId != row.foodId })
                                     error = "Choose a unique, nonempty name before overwriting."
                                 else {
@@ -618,7 +618,8 @@ private fun FoodDetailsDialog(row: FoodDraft, stage: String, session: FoodEditor
                     }
                     "archived" -> Text("This food is archived. Restore its original details to edit servings, or unarchive it in Manage foods before changing details.")
                     else -> FoodFields(row, true, true,
-                        if (stage == "add") history else CalorieHistory(), onChange)
+                        if (stage == "add") history else CalorieHistory(),
+                        autoCapitalizeName = stage == "add", onChange = onChange)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 TextButton(enabled = !transitioning, onClick = { onDismiss(true) }) {

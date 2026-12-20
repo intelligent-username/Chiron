@@ -219,7 +219,7 @@ private fun ManageFoodFields(draft: ManageFoodDraft, enabled: Boolean, onChange:
 
 @Composable
 private fun FoodNameField(name: String, enabled: Boolean, onChange: (String) -> Unit) {
-    OutlinedTextField(name, { onChange(capitalizeFoodName(it)) }, enabled = enabled,
+    OutlinedTextField(name, onChange, enabled = enabled,
         label = { Text("Food name") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None))
 }

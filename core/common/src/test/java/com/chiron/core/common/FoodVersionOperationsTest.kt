@@ -52,6 +52,40 @@ class FoodVersionOperationsTest {
     }
 
     @Test
+    fun logAndManagementRenamesUseTheSameLinkedFoodRules() {
+        val older = food.copy(id = "older", date = date.minusDays(1), servings = 0.5)
+        val other = food.copy(id = "other", name = "Rice", foodId = "rice")
+        val history = CalorieHistory(listOf(food, older, other))
+        fun editLog(name: String, calories: Double = food.caloriesPerServing, confirmed: Boolean = false) =
+            applyCalorieEditorSave(history, CalorieEditorSave(
+                listOf(food.copy(name = name, caloriesPerServing = calories)),
+                originalIds = setOf(food.id),
+                foodEdits = listOf(CalorieFoodEdit(food.id, FoodEditMode.OverwriteExisting, food.foodId, confirmed)),
+                expectedEntries = history.entries
+            ))
+        fun editManagement(name: String, calories: Double = food.caloriesPerServing, confirmed: Boolean = false) =
+            manage(history, CalorieFoodManagement("old-food", newName = name,
+                caloriesPerServing = calories, nutritionConfirmed = confirmed))
+
+        listOf("oats", "Rolled oats").forEach { name ->
+            val fromLog = editLog(name).entries.associateBy { it.id }
+            val fromManagement = editManagement(name).entries.associateBy { it.id }
+            assertEquals(fromManagement, fromLog)
+            assertEquals(name, fromLog.getValue(older.id).name)
+            assertEquals(other, fromLog.getValue(other.id))
+        }
+        listOf("", "rice").forEach { name ->
+            assertThrows(IllegalArgumentException::class.java) { editLog(name) }
+            assertThrows(IllegalArgumentException::class.java) { editManagement(name) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { editLog("oats", 120.0) }
+        assertThrows(IllegalArgumentException::class.java) { editManagement("oats", 120.0) }
+        assertEquals(editManagement("oats", 120.0, true).entries.associateBy { it.id },
+            editLog("oats", 120.0, true).entries.associateBy { it.id })
+        assertEquals(listOf(food, older, other), history.entries)
+    }
+
+    @Test
     fun mergeTargetsActiveIdentityAndRejectsArchivedTarget() {
         val archived = food.copy(id = "archived", foodId = "archived-food", caloriesPerServing = 80.0)
         val target = food.copy(id = "target", name = "Rice", foodId = "rice", servings = 2.0)
