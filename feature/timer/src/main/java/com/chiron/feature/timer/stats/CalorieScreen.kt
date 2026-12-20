@@ -619,24 +619,25 @@ private fun nutritionValueLayout(values: List<Pair<Double, Double?>>, width: Dp)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val baseStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = MonospaceFamily)
-    val available = with(density) { (width - 8.dp).toPx() }.coerceAtLeast(1f)
+    val available = with(density) { width.toPx() }.coerceAtLeast(1f)
     val parts = values.map { (current, target) ->
-        listOfNotNull(formatCalorieNumber(current), target?.takeIf { it > 0 }?.let { "/ ${formatCalorieNumber(it)}" })
+        formatNutritionSummaryNumber(current) to target?.takeIf { it > 0 }?.let(::formatNutritionSummaryNumber)
     }
     fun widthOf(text: String) =
         measurer.measure(text, style = baseStyle, softWrap = false, maxLines = 1).size.width
-    val rowWidth = parts.maxOf { row -> row.sumOf(::widthOf) }.coerceAtLeast(1)
+    val rowWidth = parts.maxOf { (current, goal) ->
+        widthOf(current) + (goal?.let { widthOf("/") + widthOf(it) } ?: 0)
+    }.coerceAtLeast(1)
     val rowSize = baseStyle.fontSize.value * (available / rowWidth).coerceAtMost(1f)
-    val stacked = rowSize < 14f && parts.any { it.size > 1 }
-    val naturalWidth = if (stacked) parts.flatten().maxOf(::widthOf).coerceAtLeast(1) else rowWidth
-    val size = (baseStyle.fontSize.value * (available / naturalWidth).coerceAtMost(1f)).coerceAtLeast(14f)
+    val stacked = rowSize < 14f && parts.any { it.second != null }
+    val size = if (stacked) 14f else rowSize.coerceAtLeast(14f)
     val style = baseStyle.copy(fontSize = size.sp, lineHeight = (size * 1.25f).sp)
     val pixelWidth = with(density) { width.roundToPx() }.coerceAtLeast(1)
-    val height = parts.maxOf { row ->
-        if (stacked) row.sumOf {
-            measurer.measure(it, style = style, constraints = Constraints(maxWidth = pixelWidth)).size.height
-        } else measurer.measure(row.joinToString(" "), style = style,
-            constraints = Constraints(maxWidth = pixelWidth)).size.height
+    fun heightOf(text: String) =
+        measurer.measure(text, style = style, constraints = Constraints(maxWidth = pixelWidth)).size.height
+    val height = parts.maxOf { (current, goal) ->
+        if (stacked && goal != null) heightOf(current) + heightOf("/ $goal")
+        else heightOf(current)
     }
     return NutritionValueLayout(style, stacked, with(density) { height.toDp() } + if (stacked) 4.dp else 0.dp)
 }
@@ -647,7 +648,7 @@ private data class NutritionValueLayout(val style: TextStyle, val stacked: Boole
 private fun NutritionTotal(
     label: String, value: Double, shownValue: Double, target: Double?, layout: NutritionValueLayout
 ) {
-    val currentText = formatCalorieNumber(shownValue)
+    val currentText = formatNutritionSummaryNumber(shownValue)
     val goal = target?.takeIf { it > 0 }
     val rawFraction = goal?.let { (value / it).toFloat() } ?: 0f
     val progress by animateFloatAsState(
@@ -698,7 +699,7 @@ private fun NutritionTotal(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        val goalText = goal?.let(::formatCalorieNumber)
+        val goalText = goal?.let(::formatNutritionSummaryNumber)
         Box(Modifier.fillMaxWidth().heightIn(min = layout.height)) {
           if (layout.stacked) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -796,3 +797,6 @@ private fun TargetDialog(
 
 internal fun formatCalorieNumber(value: Double): String =
     if (value == value.toLong().toDouble()) value.toLong().toString() else "%.1f".format(value)
+
+private fun formatNutritionSummaryNumber(value: Double): String =
+    "%.0f".format(kotlin.math.floor(value))

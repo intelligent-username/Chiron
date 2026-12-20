@@ -32,7 +32,7 @@ internal data class FoodDraft(
 )
 
 internal fun capitalizeFoodName(value: String): String =
-    Regex("(?<![\\p{L}\\p{N}])[\\p{L}]").replace(value) {
+    Regex("(?<!\\S)[\\p{L}]").replace(value) {
         it.value.uppercase(Locale.getDefault())
     }
 
@@ -374,7 +374,7 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
             showSuggestions = true
             suggestionLimit = 10
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false),
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             modifier = Modifier.fillMaxWidth())
         if (showSuggestions && enabled && suggestions.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),

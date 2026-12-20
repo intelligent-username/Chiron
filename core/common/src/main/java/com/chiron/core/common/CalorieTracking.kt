@@ -136,7 +136,7 @@ fun rankFoodSearch(foods: List<CalorieEntry>, query: String): List<CalorieEntry>
 fun foodSuggestions(history: List<CalorieEntry>, query: String): List<CalorieEntry> {
     if (foodNameKey(query).isEmpty()) return emptyList()
     val variants = history.asSequence()
-        .filter { foodNameKey(it.name).isNotEmpty() }
+        .filter { foodNameKey(it.name).isNotEmpty() && it.name != "Daily total" }
         .groupBy { listOf(foodNameKey(it.name), it.foodId, it.description,
             it.caloriesPerServing, it.proteinPerServing) }
         .values.map { entries ->
