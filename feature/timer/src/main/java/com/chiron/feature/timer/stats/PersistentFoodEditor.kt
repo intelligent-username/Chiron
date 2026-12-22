@@ -217,8 +217,9 @@ internal fun PersistentFoodEditor(
                     stage = "choose"; onDetailsOpened()
                 } else {
                  val request = runCatching {
-                    val originalEntries = CalorieHistory.parse(sourceJson).entries
-                    val originals = originalEntries.associateBy { it.id }
+                    // Save is enabled only for the draft's storage token; the write rechecks it.
+                    val originalEntries = history.entries
+                    val originals = originalEntries.filter { it.id in session.originalIds.orEmpty() }.associateBy { it.id }
                     CalorieEditorSave(session.rows.map { it.entry(session.date, originals[it.id]) }, session.originalIds,
                         session.rows.mapNotNull { row -> row.detailsMode?.let {
                             CalorieFoodEdit(row.id, it, row.foodId, it == FoodEditMode.OverwriteExisting)

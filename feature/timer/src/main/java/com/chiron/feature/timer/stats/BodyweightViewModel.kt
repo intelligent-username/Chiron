@@ -134,7 +134,10 @@ class BodyweightViewModel(
         viewModelScope.launch {
             val result = try {
                 val settings = userSettingsRepository ?: throw IllegalStateException("Calorie storage is unavailable")
-                settings.updateCalorieHistory(token ?: error("Reopen this draft before saving"), transform, kind, incoming)
+                // DataStore runs the history and recovery archive transform in the caller's context.
+                withContext(Dispatchers.Default) {
+                    settings.updateCalorieHistory(token ?: error("Reopen this draft before saving"), transform, kind, incoming)
+                }
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e
