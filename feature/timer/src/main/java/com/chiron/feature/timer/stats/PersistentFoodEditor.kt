@@ -18,7 +18,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.chiron.core.common.*
 import java.time.LocalDate
-import java.util.Locale
 import java.util.UUID
 
 internal data class FoodDraft(
@@ -27,11 +26,6 @@ internal data class FoodDraft(
     val servings: String = "1", val description: String = "",
     val foodId: String? = null, val detailsMode: FoodEditMode? = null
 )
-
-internal fun capitalizeFoodName(value: String): String =
-    Regex("(?<!\\S)[\\p{L}]").replace(value) {
-        it.value.uppercase(Locale.getDefault())
-    }
 
 internal data class FoodEditorSession(
     val date: LocalDate, val rows: List<FoodDraft>, val originalIds: Set<String>? = null,
@@ -93,7 +87,7 @@ private val FoodEditorSessionSaver = listSaver<FoodEditorSession?, Any>(
                 (saved[index] as? String).orEmpty().ifEmpty { null }
             } else null
             FoodEditorSession(date, rows, ids.takeIf { replacing }, token)
-        }.getOrNull()
+        }.onFailure { logUnexpectedFoodFailure("restoreFoodEditorSession", it) }.getOrNull()
     }
 )
 
@@ -247,12 +241,16 @@ internal fun PersistentFoodEditor(
                         } }, if (session.originalIds != null) originalEntries else null,
                         expectedStorageToken = session.storageToken)
                 }
-                request.onFailure { message = it.message ?: "Check calories, protein and servings."; onImmediateMessage() }
+                request.onFailure {
+                    logFoodFailure("buildFoodEditorSave", it)
+                    message = it.message ?: "Check calories, protein and servings."; onImmediateMessage()
+                }
                     .onSuccess {
                         saving = true; onSavingChange(true); message = null
                         onSave(it) { result ->
                             saving = false; onSavingChange(false)
                             result.onSuccess { onDismiss() }.onFailure { failure ->
+                                logFoodFailure("saveFoodEditor", failure)
                                 message = failure.message ?: "Could not save foods. Try again."
                             }
                         }
@@ -397,11 +395,15 @@ private fun FoodFields(row: FoodDraft, enabled: Boolean, includeServings: Boolea
     val suggestions = remember(history, row.name) { foodSuggestions(history, row.name) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(row.name, {
-            onChange(row.copy(name = if (autoCapitalizeName) capitalizeFoodName(it) else it, detailsMode = null))
+            onChange(row.copy(name = it, detailsMode = null))
             showSuggestions = true
             suggestionLimit = 10
         }, enabled = enabled, label = { Text("Name (optional)") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            keyboardOptions = KeyboardOptions(
+                capitalization = if (autoCapitalizeName) KeyboardCapitalization.Words
+                    else KeyboardCapitalization.None,
+                autoCorrectEnabled = false
+            ),
             modifier = Modifier.fillMaxWidth())
         if (showSuggestions && enabled && suggestions.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -604,7 +606,8 @@ private fun FoodDetailsDialog(
                                     error = null
                                     val changesNutrition = runCatching {
                                         !sameFoodNutrition(source, draft.entry(session.date, source))
-                                    }.getOrDefault(true)
+                                    }.onFailure { logUnexpectedFoodFailure("checkFoodNutritionChange", it) }
+                                        .getOrDefault(true)
                                     if (changesNutrition) onStage("warning")
                                     else onApply(draft.copy(detailsMode = FoodEditMode.OverwriteExisting))
                                 }
@@ -674,7 +677,10 @@ private fun FoodDetailsDialog(
                     shape = MaterialTheme.shapes.medium, onClick = {
                     val original = history.entries.firstOrNull { it.id == draft.id }
                     val valid = runCatching { draft.entry(session.date, original) }
-                    valid.onFailure { error = it.message ?: "Enter valid calories, protein and servings." }
+                    valid.onFailure {
+                        logUnexpectedFoodFailure("validateFoodDetails", it)
+                        error = it.message ?: "Enter valid calories, protein and servings."
+                    }
                         .onSuccess {
                             if (changesArchivedFood(draft, history)) { error = null; onStage("archived") }
                             else if (needsFoodChoice(draft, history)) { error = null; onStage("choose") }

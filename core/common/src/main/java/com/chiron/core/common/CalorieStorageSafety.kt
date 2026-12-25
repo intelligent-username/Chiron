@@ -207,8 +207,10 @@ fun inspectFoodState(values: Map<String, String>): FoodReadState = try {
     val state = readSafety(values, recoveryOnly = true)
     FoodReadState(null, storageToken(values), summaries(state), true, error.message)
 } catch (error: Exception) {
+    logFoodFailure("inspectFoodState", error)
     FoodReadState(null, null, emptyList(), false, error.message ?: "Invalid food safety data")
 } catch (error: Throwable) {
+    logFoodFailure("inspectFoodState", error)
     FoodReadState(null, null, emptyList(), false, error.message ?: "Invalid food safety data")
 }
 
@@ -230,8 +232,15 @@ private fun captureSnapshots(archive: SafetyArchive, history: CalorieHistory) {
 
 private fun stageUpgrade(values: MutableMap<String, String>, token: String): SafetyState {
     val state = readSafety(values)
-    // Already-upgraded data has passed the same validation; no metadata changed to re-read.
-    if (!state.needsUpgrade) return state
+    if (!state.needsUpgrade) {
+        val storedArchive = values[SAFETY_ARCHIVE_KEY]
+        if (archiveNeedsCleanup(state.archive, storedArchive)) {
+            trimArchive(state.archive,
+                setOfNotNull(state.baseline, foodRevisionId(state.current), state.links?.sourceRevision))
+            values[SAFETY_ARCHIVE_KEY] = archiveJson(state.archive).toString()
+        }
+        return state
+    }
     val archive = state.archive
     val currentId = archive.addRevision(state.current)
     captureSnapshots(archive, parseCurrent(state.current))
@@ -250,6 +259,7 @@ private fun stageUpgrade(values: MutableMap<String, String>, token: String): Saf
                 values[LEGACY_HISTORY_KEY] = it.raw!!
             }
         } else state.current
+        trimArchive(archive, setOfNotNull(state.baseline, currentId, foodRevisionId(reconciledRaw)))
         values[SAFETY_BASELINE_KEY] = baseline
         values[SAFETY_ARCHIVE_KEY] = archiveJson(archive).toString()
         values[SAFETY_LINKS_KEY] = linksJson(buildLinks(reconciledRaw, state.history)).toString()
@@ -308,6 +318,7 @@ private fun applyMutation(
     val before = state.archive.addRevision(state.current)
     val after = state.archive.addRevision(raw)
     state.archive.addEvent(kind, token, before, after)
+    trimArchive(state.archive, setOfNotNull(state.baseline, after))
     values[LEGACY_HISTORY_KEY] = raw.raw!!
     values[SAFETY_ARCHIVE_KEY] = archiveJson(state.archive).toString()
     values[SAFETY_LINKS_KEY] = linksJson(buildLinks(raw, projected)).toString()
@@ -407,8 +418,10 @@ fun planFoodTransition(values: Map<String, String>, command: FoodCommand): FoodT
     FoodTransition.Success(foodKeys.filter { staged[it] != values[it] && staged.containsKey(it) }
         .associateWith { staged.getValue(it) }, result)
 } catch (error: Exception) {
+    logFoodFailure("planFoodTransition", error)
     FoodTransition.Blocked(error.message ?: "Food operation failed")
 } catch (error: Throwable) {
+    logFoodFailure("planFoodTransition", error)
     FoodTransition.Blocked(error.message ?: "Food operation failed")
 }
 
@@ -435,7 +448,8 @@ fun exportFoodRecovery(values: Map<String, String>): String = try {
     val state = stageUpgrade(staged, storageToken(values))
     bundleJson(FoodRecoveryBundle(state.current, state.baseline,
         staged.getValue(SAFETY_ARCHIVE_KEY), staged.getValue(SAFETY_LINKS_KEY))).toString()
-} catch (_: Exception) {
+} catch (error: Throwable) {
+    logFoodFailure("exportFoodRecovery", error)
     val raw = JSONObject()
     foodKeys.forEach { key -> raw.put(key, rawJson(RawHistory(values.containsKey(key), values[key]))) }
     JSONObject().put("format", "chiron-food-recovery").put("version", 1).put("rawOnly", raw).toString()

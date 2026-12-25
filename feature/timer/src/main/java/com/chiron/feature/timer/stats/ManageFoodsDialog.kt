@@ -18,6 +18,7 @@ import com.chiron.core.common.CalorieFoodManagement
 import com.chiron.core.common.CalorieHistory
 import com.chiron.core.common.FoodManagementAction
 import com.chiron.core.common.foodNameKey
+import com.chiron.core.common.logFoodFailure
 import com.chiron.core.common.rankFoodSearch
 
 private data class ManageFoodDraft(
@@ -96,7 +97,10 @@ internal fun ManageFoodsDialog(
             result.onSuccess {
                 mode = ""; query = ""; sourceId = null; targetId = null
                 waitingForRefresh = true
-            }.onFailure { error = it.message ?: "Could not update food. Try again." }
+            }.onFailure {
+                logFoodFailure("saveFoodManagement", it)
+                error = it.message ?: "Could not update food. Try again."
+            }
         }
     }
 
@@ -241,9 +245,9 @@ private fun FoodNameField(name: String, enabled: Boolean, onChange: (String) -> 
 
 @Composable
 private fun FoodSearchField(query: String, enabled: Boolean, onChange: (String) -> Unit) {
-    OutlinedTextField(query, { onChange(capitalizeFoodName(it)) }, enabled = enabled,
+    OutlinedTextField(query, { onChange(it) }, enabled = enabled,
         label = { Text("Search foods") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None))
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words))
 }
 
 @Composable

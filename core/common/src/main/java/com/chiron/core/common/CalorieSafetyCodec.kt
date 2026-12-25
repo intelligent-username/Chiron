@@ -2,7 +2,15 @@ package com.chiron.core.common
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+private const val RAW_COMPRESSION_THRESHOLD = 512
+private const val MAX_ARCHIVE_REVISIONS = 32
+private const val MAX_ARCHIVE_RAW_CHARS = 256_000L
 
 internal data class SafetyEvent(val kind: String, val inputToken: String, val before: String, val after: String)
 internal data class SafetySnapshot(val id: String, val origin: String, val revision: String)
@@ -41,12 +49,72 @@ internal fun strictVersion(json: JSONObject) {
 internal fun rawJson(raw: RawHistory): JSONObject = JSONObject()
     .put("present", raw.present).put("raw", raw.raw ?: JSONObject.NULL)
 
+private fun compressRaw(text: String): String {
+    val output = ByteArrayOutputStream()
+    GZIPOutputStream(output).use { it.write(text.toByteArray(Charsets.UTF_8)) }
+    return Base64.getEncoder().encodeToString(output.toByteArray())
+}
+
+private fun decompressRaw(value: String): String {
+    val bytes = try {
+        Base64.getDecoder().decode(value)
+    } catch (error: IllegalArgumentException) {
+        throw IllegalArgumentException("Invalid compressed history", error)
+    }
+    return GZIPInputStream(bytes.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+}
+
+private fun archiveRawJson(raw: RawHistory): JSONObject {
+    val text = raw.raw
+    if (!raw.present || text == null || text.length < RAW_COMPRESSION_THRESHOLD) return rawJson(raw)
+    return JSONObject().put("present", true).put("raw", compressRaw(text)).put("encoding", "gzip")
+}
+
 internal fun readRaw(json: JSONObject): RawHistory {
-    strictKeys(json, "present", "raw")
+    val encoded = json.has("encoding")
+    if (encoded) strictKeys(json, "present", "raw", "encoding") else strictKeys(json, "present", "raw")
     val present = json.get("present") as? Boolean ?: throw IllegalArgumentException("Invalid presence")
     val value = json.get("raw")
     require(value === JSONObject.NULL || value is String) { "Invalid raw history" }
-    return RawHistory(present, value as? String)
+    val stored = value as? String
+    val raw = if (present) {
+        require(stored != null) { "Invalid raw history" }
+        if (encoded) {
+            require(strictString(json, "encoding") == "gzip") { "Unsupported history encoding" }
+            decompressRaw(stored)
+        } else stored
+    } else {
+        require(!encoded && value === JSONObject.NULL) { "Invalid raw history" }
+        null
+    }
+    return RawHistory(present, raw)
+}
+
+internal fun archiveNeedsCleanup(archive: SafetyArchive, stored: String?): Boolean {
+    val chars = archive.revisions.values.sumOf { it.raw?.length?.toLong() ?: 0L }
+    if (archive.revisions.size > MAX_ARCHIVE_REVISIONS || chars > MAX_ARCHIVE_RAW_CHARS) return true
+    val hasCompressible = archive.revisions.values.any { (it.raw?.length ?: 0) >= RAW_COMPRESSION_THRESHOLD }
+    return hasCompressible && stored?.contains("\"encoding\":\"gzip\"") != true
+}
+
+internal fun trimArchive(archive: SafetyArchive, protectedIds: Set<String>): Boolean {
+    val keep = protectedIds + archive.importedBaselines + archive.snapshots.values.map { it.revision }
+    val candidates = archive.revisions.keys.filterNot { it in keep }
+    var count = archive.revisions.size
+    var chars = archive.revisions.values.sumOf { it.raw?.length?.toLong() ?: 0L }
+    val removed = mutableSetOf<String>()
+    for (id in candidates) {
+        if (count <= MAX_ARCHIVE_REVISIONS && chars <= MAX_ARCHIVE_RAW_CHARS) break
+        val raw = archive.revisions[id] ?: continue
+        removed += id
+        count--
+        chars -= raw.raw?.length?.toLong() ?: 0L
+    }
+    if (removed.isEmpty()) return false
+    archive.revisions.keys.removeAll(removed)
+    val eventIds = archive.events.filterValues { it.before in removed || it.after in removed }.keys.toList()
+    archive.events.keys.removeAll(eventIds.toSet())
+    return true
 }
 
 internal fun SafetyArchive.addRevision(raw: RawHistory): String {
@@ -80,7 +148,7 @@ private fun mapJson(values: Map<String, JSONObject>): JSONObject =
 
 internal fun archiveJson(archive: SafetyArchive): JSONObject = JSONObject()
     .put("version", 1)
-    .put("revisions", mapJson(archive.revisions.mapValues { rawJson(it.value) }))
+    .put("revisions", mapJson(archive.revisions.mapValues { archiveRawJson(it.value) }))
     .put("events", mapJson(archive.events.mapValues { (_, event) ->
         JSONObject().put("kind", event.kind).put("inputToken", event.inputToken)
             .put("before", event.before).put("after", event.after)

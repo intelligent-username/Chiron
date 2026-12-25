@@ -14,6 +14,7 @@ import com.chiron.core.common.FoodReadState
 import com.chiron.core.common.FoodImport
 import com.chiron.core.common.FoodWriteKind
 import com.chiron.core.common.applyCalorieEditorSave
+import com.chiron.core.common.logFoodFailure
 import com.chiron.core.common.mergeCalorieHistory
 import com.chiron.core.database.ChironRepository
 import com.chiron.core.database.bodyweight.BodyweightImportConfig
@@ -60,6 +61,12 @@ class BodyweightViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    logFoodFailure("collectCalorieStorage", e)
+                    val message = e.message ?: "Unable to load calorie history"
+                    _calorieError.value = message
+                    _calorieStorageState.value = _calorieStorageState.value?.copy(error = message)
+                } catch (e: Throwable) {
+                    logFoodFailure("collectCalorieStorage", e)
                     val message = e.message ?: "Unable to load calorie history"
                     _calorieError.value = message
                     _calorieStorageState.value = _calorieStorageState.value?.copy(error = message)
@@ -98,7 +105,15 @@ class BodyweightViewModel(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        (e.message ?: "Unable to initialize calorie storage").also { _calorieError.value = it }
+        (e.message ?: "Unable to initialize calorie storage").also {
+            logFoodFailure("ensureCalorieSafety", e)
+            _calorieError.value = it
+        }
+    } catch (e: Throwable) {
+        (e.message ?: "Unable to initialize calorie storage").also {
+            logFoodFailure("ensureCalorieSafety", e)
+            _calorieError.value = it
+        }
     }
 
     fun saveCalorieEntries(entries: List<CalorieEntry>, token: String) = updateCalories(token) { history ->
@@ -146,8 +161,10 @@ class BodyweightViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                logFoodFailure("updateCalorieHistory", e)
                 Result.failure(e)
             } catch (e: Throwable) {
+                logFoodFailure("updateCalorieHistory", e)
                 Result.failure(IllegalStateException(e.message ?: "Could not save calorie data", e))
             }
             _calorieError.value = result.exceptionOrNull()?.let { it.message ?: "Could not save calorie data" }
@@ -163,7 +180,13 @@ class BodyweightViewModel(
         viewModelScope.launch {
             val result = try {
                 Result.success((userSettingsRepository ?: error("Calorie storage is unavailable")).exportCalorieRecovery())
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                logFoodFailure("exportCalorieRecovery", e)
+                Result.failure(e)
+            } catch (e: Throwable) {
+                logFoodFailure("exportCalorieRecovery", e)
+                Result.failure(IllegalStateException(e.message ?: "Could not export recovery", e))
+            }
             onComplete(result)
         }
     }
@@ -173,7 +196,13 @@ class BodyweightViewModel(
             val result = try {
                 (userSettingsRepository ?: error("Calorie storage is unavailable")).restoreCalorieRevision(id, token, bundle)
                 Result.success(Unit)
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                logFoodFailure("restoreCalorieRevision", e)
+                Result.failure(e)
+            } catch (e: Throwable) {
+                logFoodFailure("restoreCalorieRevision", e)
+                Result.failure(IllegalStateException(e.message ?: "Could not restore revision", e))
+            }
             onComplete(result)
         }
     }
