@@ -26,7 +26,12 @@ private data class ManageFoodDraft(
 
 private val ManageFoodDraftSaver = listSaver<ManageFoodDraft, String>(
     save = { listOf(it.name, it.description, it.calories, it.protein) },
-    restore = { ManageFoodDraft(it[0], it[1], it[2], it[3]) }
+    restore = {
+        ManageFoodDraft(
+            it.getOrElse(0) { "" }, it.getOrElse(1) { "" },
+            it.getOrElse(2) { "" }, it.getOrElse(3) { "" }
+        )
+    }
 )
 
 private fun CalorieEntry.managementDraft() = ManageFoodDraft(
@@ -103,15 +108,25 @@ internal fun ManageFoodsDialog(
             error = "Enter a name and valid non-negative calories and protein."
             return
         }
-        if (!confirmed && source != null &&
-            (calories != source.caloriesPerServing || protein != source.proteinPerServing)) {
+        val activeSource = source
+        if (activeSource == null || draft.name.isBlank()) {
+            error = "Food selection changed. Go back and review the list."
+            return
+        }
+        if (!confirmed &&
+            (calories != activeSource.caloriesPerServing || protein != activeSource.proteinPerServing)) {
             error = null
             mode = "nutrition"
             return
         }
-        sourceId?.let { save(CalorieFoodManagement(it, newName = draft.name,
+        val foodId = activeSource.foodId
+        if (foodId == null) {
+            error = "Food selection changed. Go back and review the list."
+            return
+        }
+        save(CalorieFoodManagement(foodId, newName = draft.name.trim(),
             description = draft.description, caloriesPerServing = calories,
-            proteinPerServing = protein, nutritionConfirmed = confirmed)) }
+            proteinPerServing = protein, nutritionConfirmed = confirmed))
     }
 
     AlertDialog(

@@ -129,6 +129,45 @@ class CalorieFoodOperationsTest {
     }
 
     @Test
+    fun freshDayWithMultipleNewFoodsSavesBothRows() {
+        val rows = listOf(
+            first.copy(id = "new-a", name = "Apple", foodId = null),
+            first.copy(id = "new-b", name = "Banana", foodId = null)
+        )
+        val saved = applyCalorieEditorSave(CalorieHistory(), CalorieEditorSave(rows))
+        assertEquals(rows.map { it.id }, saved.entries.map { it.id })
+        assertTrue(saved.entries.all { it.foodId != null })
+        assertEquals(2, saved.entries.map { it.foodId }.distinct().size)
+    }
+
+    @Test
+    fun unnamedFoodDetailsCanBeEditedWithoutChangingOtherLogs() {
+        val unnamed = first.copy(name = "", foodId = null)
+        val other = second.copy(name = "", foodId = null)
+        val edited = unnamed.copy(caloriesPerServing = 75.0, description = "Updated")
+        val result = applyCalorieEditorSave(
+            CalorieHistory(listOf(unnamed, other)),
+            CalorieEditorSave(listOf(edited), setOf(unnamed.id))
+        )
+        assertEquals(edited, result.entries.first { it.id == unnamed.id })
+        assertEquals(other, result.entries.first { it.id == other.id })
+    }
+
+    @Test
+    fun unnamedFoodCanBeNamedWithExplicitCreateChoice() {
+        val unnamed = first.copy(name = "", foodId = null)
+        val renamed = unnamed.copy(name = "Apple")
+        val request = CalorieEditorSave(
+            listOf(renamed),
+            setOf(unnamed.id),
+            listOf(CalorieFoodEdit(unnamed.id, FoodEditMode.CreateNew, null))
+        )
+        val result = applyCalorieEditorSave(CalorieHistory(listOf(unnamed)), request)
+        assertEquals("Apple", result.entries.single().name)
+        assertNotNull(result.entries.single().foodId)
+    }
+
+    @Test
     fun differentDetailsWithEquivalentNamesAreRejectedAtomically() {
         val candidate = first.copy(id = "new", name = " O\u00a0 A T S ", foodId = null,
             caloriesPerServing = 99.0)

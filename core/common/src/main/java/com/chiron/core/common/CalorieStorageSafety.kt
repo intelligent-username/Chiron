@@ -208,6 +208,8 @@ fun inspectFoodState(values: Map<String, String>): FoodReadState = try {
     FoodReadState(null, storageToken(values), summaries(state), true, error.message)
 } catch (error: Exception) {
     FoodReadState(null, null, emptyList(), false, error.message ?: "Invalid food safety data")
+} catch (error: Throwable) {
+    FoodReadState(null, null, emptyList(), false, error.message ?: "Invalid food safety data")
 }
 
 fun serializeLegacyHistory(history: CalorieHistory): String =
@@ -405,6 +407,8 @@ fun planFoodTransition(values: Map<String, String>, command: FoodCommand): FoodT
     FoodTransition.Success(foodKeys.filter { staged[it] != values[it] && staged.containsKey(it) }
         .associateWith { staged.getValue(it) }, result)
 } catch (error: Exception) {
+    FoodTransition.Blocked(error.message ?: "Food operation failed")
+} catch (error: Throwable) {
     FoodTransition.Blocked(error.message ?: "Food operation failed")
 }
 

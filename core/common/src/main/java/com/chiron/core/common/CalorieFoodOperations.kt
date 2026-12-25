@@ -176,10 +176,15 @@ private fun validateSnapshot(history: CalorieHistory, request: CalorieEditorSave
 
 private fun applyOverwrites(history: CalorieHistory, request: CalorieEditorSave): List<CalorieEntry> {
     val proposals = request.foodEdits.filter { it.mode == FoodEditMode.OverwriteExisting }
-        .groupBy { it.expectedFoodId ?: throw IllegalArgumentException("Unnamed food cannot be overwritten") }
+        .groupBy { edit ->
+            edit.expectedFoodId ?: throw IllegalArgumentException("Unnamed food cannot be overwritten")
+        }
     var rows = history.entries
     proposals.forEach { (id, edits) ->
-        val details = edits.map { edit -> request.entries.first { it.id == edit.entryId } }
+        val details = edits.map { edit ->
+            request.entries.firstOrNull { it.id == edit.entryId }
+                ?: throw IllegalArgumentException("Food edit source no longer exists")
+        }
         require(details.all { sameVariant(details.first(), it) && it.name == details.first().name }) {
             "Conflicting overwrite proposals for the same food"
         }
@@ -241,13 +246,21 @@ fun applyCalorieEditorSave(history: CalorieHistory, request: CalorieEditorSave):
         return applyManagement(history, action)
     }
     val completions = descriptionCompletions(history, request)
-    if (completions.isNotEmpty()) return applyCalorieEditorSave(history, request.copy(
-        foodEdits = request.foodEdits + completions))
+    if (completions.isNotEmpty()) {
+        return applyCalorieEditorSaveValidated(history, request.copy(foodEdits = request.foodEdits + completions))
+    }
+    return applyCalorieEditorSaveValidated(history, request)
+}
+
+private fun applyCalorieEditorSaveValidated(history: CalorieHistory, request: CalorieEditorSave): CalorieHistory {
     validateRequest(history, request)
     val current = history.entries.associateBy { it.id }
     val edits = request.foodEdits.associateBy { it.entryId }
     val archiveEdits = request.foodEdits.filter { it.mode == FoodEditMode.ArchiveAndCreate }
-    val archivedIds = archiveEdits.map { it.expectedFoodId!! }
+    val archivedIds = archiveEdits.map { edit ->
+        requireNotNull(edit.expectedFoodId) { "Missing archived food source" }
+        edit.expectedFoodId
+    }
     require(archivedIds.distinct().size == archivedIds.size) { "Duplicate archive source" }
     require(request.foodEdits.none { it.mode == FoodEditMode.OverwriteExisting && it.expectedFoodId in archivedIds }) {
         "Conflicting food edit choices"
@@ -267,19 +280,31 @@ fun applyCalorieEditorSave(history: CalorieHistory, request: CalorieEditorSave):
             }
             edit?.mode == FoodEditMode.ArchiveAndCreate -> {
                 require(foodNameKey(proposed.name).isNotEmpty()) { "Enter a food name." }
-                require(proposed.name == current.values.first { it.foodId == edit.expectedFoodId }.name) {
+                val archives = current.values.filter { it.foodId == edit.expectedFoodId }
+                require(archives.isNotEmpty() && proposed.name == archives.first().name) {
                     "Use a new food for a different name"
                 }
                 requireAvailableName(proposed, overwritten + rows, archived = archived)
                 proposed.copy(foodId = UUID.randomUUID().toString())
             }
-            edit?.mode == FoodEditMode.OverwriteExisting ->
-                copyDetails(proposed, overwritten.first { it.foodId == edit.expectedFoodId }, edit.expectedFoodId)
+            edit?.mode == FoodEditMode.OverwriteExisting -> {
+                val target = overwritten.firstOrNull { it.foodId == edit.expectedFoodId }
+                    ?: throw IllegalArgumentException("Food no longer exists; reopen the food list.")
+                copyDetails(proposed, target, edit.expectedFoodId)
+            }
             source != null -> {
-                require(proposed.foodId == source.foodId && proposed.name == source.name && sameFoodDetails(proposed, source)) {
+                val independentUnnamed = source.foodId == null && proposed.foodId == null &&
+                    foodNameKey(source.name).isEmpty() && foodNameKey(proposed.name).isEmpty()
+                require(independentUnnamed || (proposed.foodId == source.foodId &&
+                    proposed.name == source.name && sameFoodDetails(proposed, source))) {
                     "Food details changed without an edit choice"
                 }
-                copyDetails(proposed, updatedById.getValue(proposed.id), source.foodId)
+                if (independentUnnamed) proposed
+                else {
+                    val updated = updatedById[proposed.id]
+                        ?: throw IllegalArgumentException("Food log changed; reopen the editor")
+                    copyDetails(proposed, updated, source.foodId)
+                }
             }
             else -> {
                 if (proposed.foodId != null) {

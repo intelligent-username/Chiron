@@ -120,7 +120,11 @@ class BodyweightViewModel(
     }, complete)
 
     fun saveCalorieEditor(request: CalorieEditorSave, onComplete: (Result<Unit>) -> Unit) =
-        updateCaloriesWithCompletion(request.expectedStorageToken, { applyCalorieEditorSave(it, request) }, onComplete)
+        updateCaloriesWithCompletion(request.expectedStorageToken, { history ->
+            runCatching { applyCalorieEditorSave(history, request) }.getOrElse { error ->
+                throw IllegalArgumentException(error.message ?: "Could not save food changes", error)
+            }
+        }, onComplete)
 
     fun importCalorieHistory(
         incoming: FoodImport, replaceConflicts: Boolean, token: String, onComplete: (Result<Unit>) -> Unit
@@ -143,6 +147,8 @@ class BodyweightViewModel(
                 throw e
             } catch (e: Exception) {
                 Result.failure(e)
+            } catch (e: Throwable) {
+                Result.failure(IllegalStateException(e.message ?: "Could not save calorie data", e))
             }
             _calorieError.value = result.exceptionOrNull()?.let { it.message ?: "Could not save calorie data" }
             onComplete(result)
